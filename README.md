@@ -1,3 +1,10 @@
+## Citation
+
+If you use this software, please cite:
+
+Yu, Boyun (2026). LCZ Label Editor (v0.1.0). GitHub. https://github.com/YU-BOYUN/lcz-label-editor
+
+
 <p align="center">
   <img src="assets/logo.svg" alt="LCZ Label Editor logo" width="640">
 </p>

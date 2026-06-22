@@ -42,12 +42,18 @@ def _read_tiff(path):
 
 def _stretch_uint8(arr):
     arr = arr.astype(np.float32)
-    lo, hi = np.nanpercentile(arr, [2, 98])
+    finite = np.isfinite(arr)
+    if not np.any(finite):
+        return np.zeros(arr.shape, dtype=np.uint8)
+    valid = arr[finite]
+    lo, hi = np.percentile(valid, [2, 98])
     if hi <= lo:
-        lo, hi = float(np.nanmin(arr)), float(np.nanmax(arr))
+        lo, hi = float(np.min(valid)), float(np.max(valid))
     if hi <= lo:
         return np.zeros(arr.shape, dtype=np.uint8)
-    return np.clip((arr - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8)
+    scaled = np.clip((arr - lo) * 255.0 / (hi - lo), 0, 255)
+    scaled = np.nan_to_num(scaled, nan=0.0, posinf=255.0, neginf=0.0)
+    return scaled.astype(np.uint8)
 
 
 def read_base_image(path):

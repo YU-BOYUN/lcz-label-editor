@@ -26,7 +26,9 @@ class LayerPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.layers = {}
+        self.order = []
         self.lang = "en"
+        self._rebuilding = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         self.title = QLabel()
@@ -37,7 +39,7 @@ class LayerPanel(QWidget):
         controls = QHBoxLayout()
         self.up_button = QPushButton()
         self.down_button = QPushButton()
-        self.delete_button = QPushButton("Delete")
+        self.delete_button = QPushButton()
         controls.addWidget(self.up_button)
         controls.addWidget(self.down_button)
         controls.addWidget(self.delete_button)
@@ -62,89 +64,133 @@ class LayerPanel(QWidget):
         self.editable_label.setText(translate(lang, "editable_label"))
 
     def add_layer(self, layer_id, name, opacity=1.0, editable=False):
-        item = QListWidgetItem()
+        if layer_id not in self.layers:
+            self.order.append(layer_id)
+        self.layers[layer_id] = {
+            "name": name,
+            "opacity": float(opacity),
+            "visible": True,
+            "editable": bool(editable),
+        }
+        self._rebuild_list(selected_layer_id=layer_id)
+        self._rebuild_editable_combo()
+
+    def layer_order(self):
+        return list(self.order)
+
+    def _make_row_widget(self, layer_id):
+        info = self.layers[layer_id]
         widget = QWidget()
         row = QHBoxLayout(widget)
         row.setContentsMargins(2, 2, 2, 2)
         visible = QCheckBox()
-        visible.setChecked(True)
-        label = QLabel(name)
-        label.setMinimumWidth(84)
+        visible.setChecked(info["visible"])
+        label = QLabel(info["name"])
+        label.setMinimumWidth(120)
         alpha = QDoubleSpinBox()
         alpha.setRange(0.0, 1.0)
         alpha.setSingleStep(0.05)
-        alpha.setValue(opacity)
+        alpha.setValue(info["opacity"])
         alpha.setDecimals(2)
         row.addWidget(visible)
-        row.addWidget(label)
+        row.addWidget(label, 1)
         row.addWidget(alpha)
-        item.setSizeHint(widget.sizeHint())
-        self.list.addItem(item)
-        self.list.setItemWidget(item, widget)
-        item.setData(32, layer_id)
-        self.layers[layer_id] = {"item": item, "name": name, "widget": widget}
-        visible.toggled.connect(lambda checked, lid=layer_id: self.visibility_changed.emit(lid, checked))
-        alpha.valueChanged.connect(lambda value, lid=layer_id: self.opacity_changed.emit(lid, float(value)))
-        if editable:
-            self.editable_combo.addItem(layer_id)
-        self.list.setCurrentItem(item)
+        visible.toggled.connect(lambda checked, lid=layer_id: self._set_visible(lid, checked))
+        alpha.valueChanged.connect(lambda value, lid=layer_id: self._set_opacity(lid, value))
+        return widget
 
-    def layer_order(self):
-        return [self.list.item(i).data(32) for i in range(self.list.count())]
+    def _rebuild_list(self, selected_layer_id=None):
+        self._rebuilding = True
+        self.list.clear()
+        selected_row = -1
+        for row, layer_id in enumerate(self.order):
+            if layer_id not in self.layers:
+                continue
+            item = QListWidgetItem()
+            item.setData(32, layer_id)
+            widget = self._make_row_widget(layer_id)
+            item.setSizeHint(widget.sizeHint())
+            self.list.addItem(item)
+            self.list.setItemWidget(item, widget)
+            if layer_id == selected_layer_id:
+                selected_row = row
+        self._rebuilding = False
+        if selected_row >= 0:
+            self.list.setCurrentRow(selected_row)
+        elif self.list.count() > 0:
+            self.list.setCurrentRow(0)
+
+    def _rebuild_editable_combo(self):
+        current = self.editable_combo.currentText()
+        self.editable_combo.blockSignals(True)
+        self.editable_combo.clear()
+        for layer_id in self.order:
+            info = self.layers.get(layer_id)
+            if info and info["editable"]:
+                self.editable_combo.addItem(layer_id)
+        index = self.editable_combo.findText(current)
+        if index >= 0:
+            self.editable_combo.setCurrentIndex(index)
+        self.editable_combo.blockSignals(False)
+
+    def _set_visible(self, layer_id, visible):
+        if layer_id in self.layers:
+            self.layers[layer_id]["visible"] = bool(visible)
+        self.visibility_changed.emit(layer_id, bool(visible))
+
+    def _set_opacity(self, layer_id, opacity):
+        if layer_id in self.layers:
+            self.layers[layer_id]["opacity"] = float(opacity)
+        self.opacity_changed.emit(layer_id, float(opacity))
 
     def _selection_changed(self, row):
-        if row < 0:
+        if self._rebuilding or row < 0:
             return
-        layer_id = self.list.item(row).data(32)
+        item = self.list.item(row)
+        if item is None:
+            return
+        layer_id = item.data(32)
         if layer_id:
             self.layer_selected.emit(layer_id)
 
     def _move_selected(self, delta):
         row = self.list.currentRow()
         new_row = row + delta
-        if row < 0 or new_row < 0 or new_row >= self.list.count():
+        if row < 0 or new_row < 0 or new_row >= len(self.order):
             return
-        item = self.list.item(row)
-        layer_id = item.data(32)
-        info = self.layers.get(layer_id)
-        widget = info.get("widget") if info else self.list.itemWidget(item)
-        if widget is not None:
-            self.list.removeItemWidget(item)
-        item = self.list.takeItem(row)
-        self.list.insertItem(new_row, item)
-        if widget is not None:
-            self.list.setItemWidget(item, widget)
-        if info is not None:
-            info["item"] = item
-            info["widget"] = widget
-        self.list.setCurrentRow(new_row)
-        self.layer_selected.emit(layer_id)
+        layer_id = self.order[row]
+        self.order.pop(row)
+        self.order.insert(new_row, layer_id)
+        self._rebuild_list(selected_layer_id=layer_id)
         self.order_changed.emit(self.layer_order())
+        self.layer_selected.emit(layer_id)
 
     def _delete_selected(self):
         row = self.list.currentRow()
-        if row < 0:
+        if row < 0 or row >= len(self.order):
             return
-        layer_id = self.list.item(row).data(32)
+        layer_id = self.order[row]
         if layer_id:
             self.delete_layer_requested.emit(layer_id)
 
     def remove_layer(self, layer_id):
-        info = self.layers.pop(layer_id, None)
-        if not info:
+        if layer_id not in self.layers:
             return
-        row = self.list.row(info["item"])
-        if row >= 0:
-            self.list.removeItemWidget(info["item"])
-            self.list.takeItem(row)
-        index = self.editable_combo.findText(layer_id)
-        if index >= 0:
-            self.editable_combo.removeItem(index)
-        if self.list.count() > 0:
-            self.list.setCurrentRow(min(row, self.list.count() - 1))
+        try:
+            row = self.order.index(layer_id)
+        except ValueError:
+            row = 0
+        self.layers.pop(layer_id, None)
+        self.order = [lid for lid in self.order if lid != layer_id]
+        selected = self.order[min(row, len(self.order) - 1)] if self.order else None
+        self._rebuild_list(selected_layer_id=selected)
+        self._rebuild_editable_combo()
         self.order_changed.emit(self.layer_order())
+        if selected:
+            self.layer_selected.emit(selected)
 
     def clear(self):
         self.layers.clear()
+        self.order.clear()
         self.list.clear()
         self.editable_combo.clear()

@@ -1,0 +1,13 @@
+version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "LCZ Label Editor"
+version: "0.1.0"
+date-released: "2026-06-22"
+authors:
+
+* family-names: Yu
+  given-names: Boyun
+  Affiliation: The university of Tokyo
+  repository-code: "https://github.com/YU-BOYUN/lcz-label-editor"
+  url: "https://github.com/YU-BOYUN/lcz-label-editor"
+  license: MIT

@@ -104,9 +104,21 @@ class LayerPanel(QWidget):
         new_row = row + delta
         if row < 0 or new_row < 0 or new_row >= self.list.count():
             return
+        item = self.list.item(row)
+        layer_id = item.data(32)
+        info = self.layers.get(layer_id)
+        widget = info.get("widget") if info else self.list.itemWidget(item)
+        if widget is not None:
+            self.list.removeItemWidget(item)
         item = self.list.takeItem(row)
         self.list.insertItem(new_row, item)
+        if widget is not None:
+            self.list.setItemWidget(item, widget)
+        if info is not None:
+            info["item"] = item
+            info["widget"] = widget
         self.list.setCurrentRow(new_row)
+        self.layer_selected.emit(layer_id)
         self.order_changed.emit(self.layer_order())
 
     def _delete_selected(self):
@@ -122,10 +134,14 @@ class LayerPanel(QWidget):
         if not info:
             return
         row = self.list.row(info["item"])
-        self.list.takeItem(row)
+        if row >= 0:
+            self.list.removeItemWidget(info["item"])
+            self.list.takeItem(row)
         index = self.editable_combo.findText(layer_id)
         if index >= 0:
             self.editable_combo.removeItem(index)
+        if self.list.count() > 0:
+            self.list.setCurrentRow(min(row, self.list.count() - 1))
         self.order_changed.emit(self.layer_order())
 
     def clear(self):

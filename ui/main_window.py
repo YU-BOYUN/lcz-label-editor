@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStatusBar,
+    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -39,6 +40,7 @@ from ui.class_panel import ClassPanel
 from ui.dialogs import AddClassDialog, ClassSelectDialog
 from ui.i18n import translate
 from ui.layer_panel import LayerPanel
+from ui.legend_panel import LegendPanel
 
 
 class MainWindow(QMainWindow):
@@ -72,6 +74,8 @@ class MainWindow(QMainWindow):
         self.canvas = MapCanvas()
         self.layer_panel = LayerPanel()
         self.class_panel = ClassPanel()
+        self.legend_panel = LegendPanel()
+        self.current_layer_id = None
         self._build_ui()
         self._connect()
         self.apply_language()
@@ -87,7 +91,10 @@ class MainWindow(QMainWindow):
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(self.layer_panel)
-        left_layout.addWidget(self.class_panel, 1)
+        self.lower_tabs = QTabWidget()
+        self.lower_tabs.addTab(self.class_panel, "")
+        self.lower_tabs.addTab(self.legend_panel, "")
+        left_layout.addWidget(self.lower_tabs, 1)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -229,6 +236,7 @@ class MainWindow(QMainWindow):
         self.layer_panel.opacity_changed.connect(self.set_layer_opacity)
         self.layer_panel.layer_selected.connect(self.show_layer_symbology)
         self.layer_panel.order_changed.connect(self.canvas.set_layer_order)
+        self.layer_panel.order_changed.connect(lambda order: self.refresh_legend())
         self.layer_panel.delete_layer_requested.connect(self.delete_display_layer)
         self.alpha_slider.valueChanged.connect(self._set_overlay_alpha)
         self.simplify_spin.valueChanged.connect(self._set_simplify_tolerance)
@@ -284,6 +292,77 @@ class MainWindow(QMainWindow):
         self.symbology_title.setText(self.tr_text("layer_symbology"))
         self.layer_panel.set_language(self.lang)
         self.class_panel.set_language(self.lang)
+        self.legend_panel.set_language(self.lang)
+        self.lower_tabs.setTabText(0, self.tr_text("class_editor"))
+        self.lower_tabs.setTabText(1, self.tr_text("layer_legend"))
+        self.refresh_legend()
+
+    def refresh_legend(self):
+        if not hasattr(self, "legend_panel"):
+            return
+        legend = []
+        for layer_id in self.layer_panel.layer_order():
+            if layer_id == "Base Image" and self.base is not None:
+                legend.append(
+                    {
+                        "layer_id": layer_id,
+                        "title": "Base Image",
+                        "lines": [f"{self.tr_text('rgb')}: 3 / 2 / 1", f"{self.tr_text('stretch')}: 2%–98%"],
+                    }
+                )
+            elif layer_id == "Label" and self.polygons:
+                summary = self.polygon_class_summary()
+                rows = []
+                for cid in sorted(summary.keys()):
+                    rows.append(
+                        {
+                            "color": self.class_colors.get(cid, color_for_class(cid)),
+                            "text": f"{cid}  {self.class_names.get(cid, f'Class {cid}')}  ({summary[cid].get('polygons', 0)})",
+                        }
+                    )
+                legend.append({"layer_id": layer_id, "title": self.tr_text("editable_label_layer"), "classes": rows})
+            elif layer_id in self.reference_layers:
+                ref = self.reference_layers[layer_id]
+                settings = ref["settings"]
+                rows = []
+                classes = sorted([int(v) for v in np.unique(ref["data"].array)])
+                for cid in classes:
+                    name = self.class_names.get(cid, f"Class {cid}")
+                    if cid in settings.get("unknown", []):
+                        name = self.tr_text("unknown_class")
+                    color = self.class_colors.get(cid) if settings.get("sync", True) and cid in self.class_colors else settings["colors"].get(cid, color_for_class(cid))
+                    rows.append({"color": color, "text": f"{cid}  {name}"})
+                legend.append(
+                    {
+                        "layer_id": layer_id,
+                        "title": f"{self.tr_text('reference_label_layer')}: {ref['name']}",
+                        "classes": rows,
+                    }
+                )
+            elif layer_id in self.auxiliary_layers:
+                aux = self.auxiliary_layers[layer_id]
+                data = aux["data"].array
+                s = aux["settings"]
+                if data.shape[0] >= 2:
+                    lines = [f"{self.tr_text('rgb')}: {s['red']} / {s['green']} / {s['blue']}", f"{self.tr_text('stretch')}: {s['stretch']}"]
+                    colorbar = None
+                else:
+                    lines = [
+                        f"{self.tr_text('colormap')}: {s['colormap']}",
+                        f"{self.tr_text('stretch')}: {s['stretch']}",
+                        f"{self.tr_text('min_value')}: {s.get('vmin') if s.get('vmin') is not None else float(np.nanmin(data[0])):.3g}",
+                        f"{self.tr_text('max_value')}: {s.get('vmax') if s.get('vmax') is not None else float(np.nanmax(data[0])):.3g}",
+                    ]
+                    colorbar = s["colormap"]
+                legend.append(
+                    {
+                        "layer_id": layer_id,
+                        "title": f"{self.tr_text('auxiliary_raster_layer')}: {aux['name']}",
+                        "lines": lines,
+                        "colorbar": colorbar,
+                    }
+                )
+        self.legend_panel.set_legend(legend, selected_layer_id=self.current_layer_id)
 
     def _set_mode(self, mode):
         if mode == "delete_polygon":
@@ -625,6 +704,7 @@ class MainWindow(QMainWindow):
         self.render_auxiliary_layer(layer_id)
         self.layer_panel.add_layer(layer_id, f"[Raster] {self.auxiliary_layers[layer_id]['name']}", opacity=settings["opacity"])
         self.canvas.set_layer_order(self.layer_panel.layer_order())
+        self.refresh_legend()
 
     def add_reference_label(self):
         if self.base is None:
@@ -647,6 +727,7 @@ class MainWindow(QMainWindow):
         self.render_reference_layer(layer_id)
         self.layer_panel.add_layer(layer_id, f"[Ref Label] {self.reference_layers[layer_id]['name']}", opacity=settings["opacity"])
         self.canvas.set_layer_order(self.layer_panel.layer_order())
+        self.refresh_legend()
         if settings["unknown"]:
             self.statusBar().showMessage(self.tr_text("ref_unknown_classes", classes=", ".join(map(str, settings["unknown"]))))
 
@@ -678,6 +759,9 @@ class MainWindow(QMainWindow):
         self.reference_layers.pop(layer_id, None)
         self.canvas.remove_extra_layer(layer_id)
         self.layer_panel.remove_layer(layer_id)
+        if self.current_layer_id == layer_id:
+            self.current_layer_id = None
+        self.refresh_legend()
 
     def set_layer_opacity(self, layer_id, opacity):
         if layer_id in self.auxiliary_layers:
@@ -685,6 +769,7 @@ class MainWindow(QMainWindow):
         if layer_id in self.reference_layers:
             self.reference_layers[layer_id]["settings"]["opacity"] = float(opacity)
         self.canvas.set_layer_opacity(layer_id, opacity)
+        self.refresh_legend()
 
     def _clear_symbology(self):
         while self.symbology_layout.count():
@@ -694,11 +779,13 @@ class MainWindow(QMainWindow):
                 widget.deleteLater()
 
     def show_layer_symbology(self, layer_id):
+        self.current_layer_id = layer_id
         self._clear_symbology()
         if layer_id in self.auxiliary_layers:
             self._build_aux_symbology(layer_id)
         elif layer_id in self.reference_layers:
             self._build_reference_symbology(layer_id)
+        self.refresh_legend()
 
     def _add_form_row(self, form, label_key, widget):
         form.addRow(self.tr_text(label_key), widget)
@@ -747,6 +834,7 @@ class MainWindow(QMainWindow):
                 settings["colormap"] = cmap.currentText(); settings["invert"] = invert.isChecked()
                 settings["vmin"] = vmin.value(); settings["vmax"] = vmax.value()
             self.render_auxiliary_layer(layer_id)
+            self.refresh_legend()
 
         apply_button.clicked.connect(apply)
 
@@ -771,6 +859,7 @@ class MainWindow(QMainWindow):
             settings["opacity"] = opacity.value()
             settings["sync"] = sync.isChecked()
             self.render_reference_layer(layer_id)
+            self.refresh_legend()
 
         apply_button.clicked.connect(apply)
 
@@ -789,6 +878,7 @@ class MainWindow(QMainWindow):
         self.class_panel.set_classes(self.polygon_class_summary(), self.class_names, self.class_colors)
         self.canvas.set_selected_geometry(self.selected_polygon.geometry if self.selected_polygon else None)
         self._update_edit_actions()
+        self.refresh_legend()
 
     def select_polygon_at(self, x, y):
         if self.label is None:
@@ -980,6 +1070,9 @@ class MainWindow(QMainWindow):
     def change_class_color(self, class_id, color):
         self._push_undo()
         self.class_colors[class_id] = color
+        for layer_id, layer in self.reference_layers.items():
+            if layer["settings"].get("sync", True):
+                self.render_reference_layer(layer_id)
         self.refresh_label_views()
 
     def merge_class(self, source, target):

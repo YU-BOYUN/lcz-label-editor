@@ -96,6 +96,14 @@ TRANSLATIONS = {
         "class_name": "Class name",
         "merge_class": "Merge Class",
         "merge_to": "Merge to",
+        "class_editor": "Class Editor",
+        "layer_legend": "Layer Legend",
+        "editable_label_layer": "Editable Label",
+        "reference_label_layer": "Reference Label",
+        "auxiliary_raster_layer": "Auxiliary Raster",
+        "unknown_class": "Unknown class",
+        "rgb": "RGB",
+        "polygon_count": "Polygon count",
         "layer_symbology": "Layer Symbology",
         "red_band": "Red band",
         "green_band": "Green band",
@@ -212,6 +220,19 @@ TRANSLATIONS = {
         "merge_to": "合并到",
     },
 }
+
+TRANSLATIONS["zh"].update(
+    {
+        "class_editor": "类别编辑",
+        "layer_legend": "图层图例",
+        "editable_label_layer": "可编辑标签",
+        "reference_label_layer": "参考标签",
+        "auxiliary_raster_layer": "辅助影像",
+        "unknown_class": "未知类别",
+        "rgb": "RGB",
+        "polygon_count": "面数量",
+    }
+)
 
 
 def translate(lang, key, **kwargs):

@@ -2,7 +2,7 @@
 
 If you use this software, please cite:
 
-Yu, Boyun (2026). LCZ Label Editor (v0.1.0). GitHub. https://github.com/YU-BOYUN/lcz-label-editor
+Yu, Boyun (2026). LCZ Label Editor (v0.2.0). GitHub. https://github.com/YU-BOYUN/lcz-label-editor
 
 
 <p align="center">
@@ -103,7 +103,7 @@ python main.py
 
 # LCZ 标签编辑器
 
-**版本：** 0.1.0
+**版本：** 0.2.0
 
 LCZ Label Editor 是一个轻量级桌面工具，用于 LCZ 栅格标签图的可视化、矢量化和编辑。它适合遥感标签修正流程：检查分类图、圈画新样本 polygon、拖动节点或边、修改类别 ID，并最终导出干净的单波段 label 文件。
 

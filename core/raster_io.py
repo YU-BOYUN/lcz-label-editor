@@ -109,3 +109,14 @@ def read_label(path, expected_shape=None):
     if min_value < 0 or max_value > 255:
         raise RasterError("label 类别必须在 0-255 范围内。")
     return RasterData(arr.astype(np.uint8), path, profile, transform, crs)
+
+
+def read_auxiliary_raster(path, expected_shape=None):
+    path = str(path)
+    suffix = Path(path).suffix.lower()
+    if suffix not in {".tif", ".tiff"}:
+        raise RasterError("Auxiliary raster must be a TIFF file.")
+    data, profile, transform, crs = _read_tiff(path)
+    if expected_shape is not None and tuple(data.shape[1:3]) != tuple(expected_shape[:2]):
+        raise RasterError(f"Auxiliary raster size {data.shape[2]} x {data.shape[1]} does not match the base image.")
+    return RasterData(data, path, profile, transform, crs)

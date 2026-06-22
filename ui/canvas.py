@@ -40,6 +40,7 @@ class MapCanvas(QGraphicsView):
         self.scene.addItem(self.base_item)
         self.scene.addItem(self.label_item)
         self.polygon_items = {}
+        self.extra_layer_items = {}
 
         red = QColor(230, 35, 35)
         self.selected_item = QGraphicsPathItem()
@@ -82,6 +83,22 @@ class MapCanvas(QGraphicsView):
 
     def set_label_overlay(self, rgba):
         self.label_item.setPixmap(QPixmap.fromImage(array_to_qimage(rgba)))
+
+    def set_extra_layer(self, layer_id, array, opacity=1.0):
+        item = self.extra_layer_items.get(layer_id)
+        if item is None:
+            item = QGraphicsPixmapItem()
+            item.setZValue(8)
+            self.scene.addItem(item)
+            self.extra_layer_items[layer_id] = item
+        item.setPixmap(QPixmap.fromImage(array_to_qimage(array)))
+        item.setOpacity(opacity)
+        item.setVisible(True)
+
+    def remove_extra_layer(self, layer_id):
+        item = self.extra_layer_items.pop(layer_id, None)
+        if item is not None:
+            self.scene.removeItem(item)
 
     def set_polygon_items(self, polygons, class_colors, alpha=120):
         existing = set(self.polygon_items.keys())
@@ -140,6 +157,8 @@ class MapCanvas(QGraphicsView):
             self.label_item.setVisible(visible)
             for item in self.polygon_items.values():
                 item.setVisible(visible)
+        elif layer_id in self.extra_layer_items:
+            self.extra_layer_items[layer_id].setVisible(visible)
 
     def set_layer_opacity(self, layer_id, opacity):
         if layer_id == "Base Image":
@@ -148,6 +167,23 @@ class MapCanvas(QGraphicsView):
             self.label_item.setOpacity(opacity)
             for item in self.polygon_items.values():
                 item.setOpacity(opacity)
+        elif layer_id in self.extra_layer_items:
+            self.extra_layer_items[layer_id].setOpacity(opacity)
+
+    def set_layer_order(self, order):
+        for z, layer_id in enumerate(order):
+            value = 2 + z * 2
+            if layer_id == "Base Image":
+                self.base_item.setZValue(value)
+            elif layer_id == "Label":
+                self.label_item.setZValue(value)
+                for item in self.polygon_items.values():
+                    item.setZValue(value + 0.2)
+            elif layer_id in self.extra_layer_items:
+                self.extra_layer_items[layer_id].setZValue(value)
+        self.selected_item.setZValue(100)
+        self.hover_edge_item.setZValue(101)
+        self.draw_item.setZValue(102)
 
     def set_mode(self, mode):
         self.mode = mode

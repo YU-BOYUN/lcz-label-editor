@@ -4,6 +4,9 @@ import numpy as np
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QAction,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
     QFileDialog,
     QLabel,
     QDoubleSpinBox,
@@ -27,8 +30,8 @@ from core.edit_tools import (
     find_polygon_at,
 )
 from core.export import export_png, export_tiff, export_vector, prepare_polygons_for_export, rasterize_polygons
-from core.raster_io import RasterError, read_base_image, read_label
-from core.renderer import stretch_rgb
+from core.raster_io import RasterError, read_auxiliary_raster, read_base_image, read_label
+from core.renderer import label_to_rgba, render_aux_rgb, render_aux_single, stretch_rgb
 from core.vectorize import LabelPolygon, label_extent_polygon, vectorize_label, vertex_count
 from data.color_table import color_for_class
 from ui.canvas import MapCanvas
@@ -61,6 +64,9 @@ class MainWindow(QMainWindow):
         self.undo_stack = []
         self.redo_stack = []
         self.selected_vertex_index = None
+        self.auxiliary_layers = {}
+        self.reference_layers = {}
+        self.layer_counter = 1
         self.next_polygon_id = 1
 
         self.canvas = MapCanvas()
@@ -118,6 +124,13 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.export_tiff_button)
         right_layout.addWidget(self.export_png_button)
         right_layout.addWidget(self.export_vector_button)
+        self.symbology_title = QLabel()
+        self.symbology_title.setStyleSheet("font-weight: 600;")
+        right_layout.addWidget(self.symbology_title)
+        self.symbology_widget = QWidget()
+        self.symbology_layout = QVBoxLayout(self.symbology_widget)
+        self.symbology_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.addWidget(self.symbology_widget)
         right_layout.addStretch(1)
 
         splitter = QSplitter()
@@ -132,17 +145,23 @@ class MainWindow(QMainWindow):
         self.file_menu = self.menuBar().addMenu("")
         self.open_base_action = QAction(self)
         self.open_label_action = QAction(self)
+        self.add_aux_action = QAction(self)
+        self.add_ref_action = QAction(self)
         self.export_tiff_menu_action = QAction(self)
         self.export_png_menu_action = QAction(self)
         self.export_vector_menu_action = QAction(self)
         self.file_menu.addAction(self.open_base_action)
         self.file_menu.addAction(self.open_label_action)
+        self.file_menu.addAction(self.add_aux_action)
+        self.file_menu.addAction(self.add_ref_action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.export_tiff_menu_action)
         self.file_menu.addAction(self.export_png_menu_action)
         self.file_menu.addAction(self.export_vector_menu_action)
         self.open_base_action.triggered.connect(self.open_base_image)
         self.open_label_action.triggered.connect(self.open_label)
+        self.add_aux_action.triggered.connect(self.add_auxiliary_raster)
+        self.add_ref_action.triggered.connect(self.add_reference_label)
         self.export_tiff_menu_action.triggered.connect(self.export_as_tiff)
         self.export_png_menu_action.triggered.connect(self.export_as_png)
         self.export_vector_menu_action.triggered.connect(self.export_as_vector)
@@ -207,7 +226,10 @@ class MainWindow(QMainWindow):
         self.canvas.vertex_selected.connect(self.set_selected_vertex)
         self.canvas.mouse_position.connect(lambda x, y: self.statusBar().showMessage(f"x={x:.1f}, y={y:.1f}"))
         self.layer_panel.visibility_changed.connect(self.canvas.set_layer_visible)
-        self.layer_panel.opacity_changed.connect(self.canvas.set_layer_opacity)
+        self.layer_panel.opacity_changed.connect(self.set_layer_opacity)
+        self.layer_panel.layer_selected.connect(self.show_layer_symbology)
+        self.layer_panel.order_changed.connect(self.canvas.set_layer_order)
+        self.layer_panel.delete_layer_requested.connect(self.delete_display_layer)
         self.alpha_slider.valueChanged.connect(self._set_overlay_alpha)
         self.simplify_spin.valueChanged.connect(self._set_simplify_tolerance)
         self.enhance_button.clicked.connect(self._toggle_enhance)
@@ -236,6 +258,8 @@ class MainWindow(QMainWindow):
         self.help_menu.setTitle(self.tr_text("help"))
         self.open_base_action.setText(self.tr_text("open_base"))
         self.open_label_action.setText(self.tr_text("open_label"))
+        self.add_aux_action.setText(self.tr_text("add_aux_raster"))
+        self.add_ref_action.setText(self.tr_text("add_ref_label"))
         self.export_tiff_menu_action.setText(self.tr_text("export_tiff"))
         self.export_png_menu_action.setText(self.tr_text("export_png"))
         self.export_vector_menu_action.setText(self.tr_text("export_vector"))
@@ -257,6 +281,7 @@ class MainWindow(QMainWindow):
         self.export_tiff_button.setText(self.tr_text("export_tiff_btn"))
         self.export_png_button.setText(self.tr_text("export_png_btn"))
         self.export_vector_button.setText(self.tr_text("export_vector_btn"))
+        self.symbology_title.setText(self.tr_text("layer_symbology"))
         self.layer_panel.set_language(self.lang)
         self.class_panel.set_language(self.lang)
 
@@ -523,6 +548,7 @@ class MainWindow(QMainWindow):
         self.base_display = stretch_rgb(self.base.array, enabled=self.enhance_enabled)
         self.canvas.set_base_image(self.base_display)
         self.layer_panel.add_layer("Base Image", "Base Image", opacity=1.0)
+        self.canvas.set_layer_order(self.layer_panel.layer_order())
         self.statusBar().showMessage(self.tr_text("base_opened", path=path))
 
     def open_label(self):
@@ -557,6 +583,7 @@ class MainWindow(QMainWindow):
             self.class_names.setdefault(cid, f"Class {cid}")
             self.class_colors.setdefault(cid, color_for_class(cid))
         self.layer_panel.add_layer("Label", "Label", opacity=1.0, editable=True)
+        self.canvas.set_layer_order(self.layer_panel.layer_order())
         self._sync_next_polygon_id()
         self.undo_stack.clear()
         self.redo_stack.clear()
@@ -566,6 +593,186 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._error(str(exc))
         self.statusBar().showMessage(self.tr_text("label_vectorized", count=len(self.polygons)))
+
+    def add_auxiliary_raster(self):
+        if self.base is None:
+            self._error(self.tr_text("no_base_for_aux"))
+            return
+        path, _ = QFileDialog.getOpenFileName(self, self.tr_text("add_aux_raster"), "", "TIFF (*.tif *.tiff)")
+        if not path:
+            return
+        try:
+            raster = read_auxiliary_raster(path, expected_shape=self.base.array.shape[:2])
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        layer_id = f"aux_{self.layer_counter}"
+        self.layer_counter += 1
+        bands = raster.array.shape[0]
+        settings = {
+            "red": 3 if bands >= 3 else 1,
+            "green": 2 if bands >= 3 else 1,
+            "blue": 1,
+            "stretch": "percentile",
+            "gamma": 1.0,
+            "colormap": "gray",
+            "invert": False,
+            "vmin": None,
+            "vmax": None,
+            "opacity": 0.75,
+        }
+        self.auxiliary_layers[layer_id] = {"data": raster, "settings": settings, "name": path.split("/")[-1].split("\\")[-1]}
+        self.render_auxiliary_layer(layer_id)
+        self.layer_panel.add_layer(layer_id, f"[Raster] {self.auxiliary_layers[layer_id]['name']}", opacity=settings["opacity"])
+        self.canvas.set_layer_order(self.layer_panel.layer_order())
+
+    def add_reference_label(self):
+        if self.base is None:
+            self._error(self.tr_text("no_base_for_aux"))
+            return
+        path, _ = QFileDialog.getOpenFileName(self, self.tr_text("add_ref_label"), "", "Labels (*.png *.tif *.tiff)")
+        if not path:
+            return
+        try:
+            data = read_label(path, expected_shape=self.base.array.shape[:2])
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        layer_id = f"ref_{self.layer_counter}"
+        self.layer_counter += 1
+        classes = [int(v) for v in np.unique(data.array)]
+        colors = {cid: self.class_colors.get(cid, color_for_class(cid + 17)) for cid in classes}
+        settings = {"opacity": 0.6, "sync": True, "colors": colors, "unknown": [cid for cid in classes if cid not in self.class_colors]}
+        self.reference_layers[layer_id] = {"data": data, "settings": settings, "name": path.split("/")[-1].split("\\")[-1]}
+        self.render_reference_layer(layer_id)
+        self.layer_panel.add_layer(layer_id, f"[Ref Label] {self.reference_layers[layer_id]['name']}", opacity=settings["opacity"])
+        self.canvas.set_layer_order(self.layer_panel.layer_order())
+        if settings["unknown"]:
+            self.statusBar().showMessage(self.tr_text("ref_unknown_classes", classes=", ".join(map(str, settings["unknown"]))))
+
+    def render_auxiliary_layer(self, layer_id):
+        layer = self.auxiliary_layers[layer_id]
+        data = layer["data"].array
+        s = layer["settings"]
+        if data.shape[0] >= 2:
+            rgb = render_aux_rgb(data, s["red"], s["green"], s["blue"], s["stretch"], s["gamma"])
+        else:
+            rgb = render_aux_single(data, s["colormap"], s["stretch"], s["gamma"], s["vmin"], s["vmax"], s["invert"])
+        self.canvas.set_extra_layer(layer_id, rgb, opacity=s["opacity"])
+
+    def render_reference_layer(self, layer_id):
+        layer = self.reference_layers[layer_id]
+        s = layer["settings"]
+        if s.get("sync", True):
+            for cid in np.unique(layer["data"].array):
+                cid = int(cid)
+                if cid in self.class_colors:
+                    s["colors"][cid] = self.class_colors[cid]
+        rgba = label_to_rgba(layer["data"].array, s["colors"], alpha=int(255 * s["opacity"]))
+        self.canvas.set_extra_layer(layer_id, rgba, opacity=1.0)
+
+    def delete_display_layer(self, layer_id):
+        if layer_id in {"Base Image", "Label"}:
+            return
+        self.auxiliary_layers.pop(layer_id, None)
+        self.reference_layers.pop(layer_id, None)
+        self.canvas.remove_extra_layer(layer_id)
+        self.layer_panel.remove_layer(layer_id)
+
+    def set_layer_opacity(self, layer_id, opacity):
+        if layer_id in self.auxiliary_layers:
+            self.auxiliary_layers[layer_id]["settings"]["opacity"] = float(opacity)
+        if layer_id in self.reference_layers:
+            self.reference_layers[layer_id]["settings"]["opacity"] = float(opacity)
+        self.canvas.set_layer_opacity(layer_id, opacity)
+
+    def _clear_symbology(self):
+        while self.symbology_layout.count():
+            item = self.symbology_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def show_layer_symbology(self, layer_id):
+        self._clear_symbology()
+        if layer_id in self.auxiliary_layers:
+            self._build_aux_symbology(layer_id)
+        elif layer_id in self.reference_layers:
+            self._build_reference_symbology(layer_id)
+
+    def _add_form_row(self, form, label_key, widget):
+        form.addRow(self.tr_text(label_key), widget)
+
+    def _build_aux_symbology(self, layer_id):
+        layer = self.auxiliary_layers[layer_id]
+        data = layer["data"].array
+        settings = layer["settings"]
+        form_widget = QWidget()
+        form = QFormLayout(form_widget)
+        if data.shape[0] >= 2:
+            red = QSpinBox(); red.setRange(1, data.shape[0]); red.setValue(settings["red"])
+            green = QSpinBox(); green.setRange(1, data.shape[0]); green.setValue(settings["green"])
+            blue = QSpinBox(); blue.setRange(1, data.shape[0]); blue.setValue(settings["blue"])
+            self._add_form_row(form, "red_band", red)
+            self._add_form_row(form, "green_band", green)
+            self._add_form_row(form, "blue_band", blue)
+        else:
+            cmap = QComboBox(); cmap.addItems(["gray", "viridis", "plasma", "terrain", "jet", "hot", "cool"])
+            cmap.setCurrentText(settings["colormap"])
+            invert = QCheckBox(); invert.setChecked(settings["invert"])
+            vmin = QDoubleSpinBox(); vmin.setRange(-1e12, 1e12); vmin.setDecimals(3); vmin.setValue(float(np.nanmin(data[0])))
+            vmax = QDoubleSpinBox(); vmax.setRange(-1e12, 1e12); vmax.setDecimals(3); vmax.setValue(float(np.nanmax(data[0])))
+            self._add_form_row(form, "colormap", cmap)
+            self._add_form_row(form, "min_value", vmin)
+            self._add_form_row(form, "max_value", vmax)
+            self._add_form_row(form, "invert_colormap", invert)
+        stretch = QComboBox(); stretch.addItems(["none", "minmax", "percentile", "gamma"])
+        stretch.setCurrentText(settings["stretch"])
+        gamma = QDoubleSpinBox(); gamma.setRange(0.05, 5.0); gamma.setSingleStep(0.05); gamma.setValue(settings["gamma"])
+        opacity = QDoubleSpinBox(); opacity.setRange(0.0, 1.0); opacity.setSingleStep(0.05); opacity.setValue(settings["opacity"])
+        apply_button = QPushButton(self.tr_text("apply"))
+        self._add_form_row(form, "stretch", stretch)
+        self._add_form_row(form, "gamma", gamma)
+        self._add_form_row(form, "opacity", opacity)
+        form.addRow(apply_button)
+        self.symbology_layout.addWidget(form_widget)
+
+        def apply():
+            settings["stretch"] = stretch.currentText()
+            settings["gamma"] = gamma.value()
+            settings["opacity"] = opacity.value()
+            if data.shape[0] >= 2:
+                settings["red"] = red.value(); settings["green"] = green.value(); settings["blue"] = blue.value()
+            else:
+                settings["colormap"] = cmap.currentText(); settings["invert"] = invert.isChecked()
+                settings["vmin"] = vmin.value(); settings["vmax"] = vmax.value()
+            self.render_auxiliary_layer(layer_id)
+
+        apply_button.clicked.connect(apply)
+
+    def _build_reference_symbology(self, layer_id):
+        layer = self.reference_layers[layer_id]
+        settings = layer["settings"]
+        form_widget = QWidget()
+        form = QFormLayout(form_widget)
+        opacity = QDoubleSpinBox(); opacity.setRange(0.0, 1.0); opacity.setSingleStep(0.05); opacity.setValue(settings["opacity"])
+        sync = QCheckBox(); sync.setChecked(settings.get("sync", True))
+        unknown = QLabel(", ".join(map(str, settings.get("unknown", []))) or "-")
+        preview = QLabel(", ".join([f"{cid}" for cid in sorted(settings["colors"].keys())[:30]]))
+        apply_button = QPushButton(self.tr_text("apply"))
+        self._add_form_row(form, "opacity", opacity)
+        self._add_form_row(form, "sync_colors", sync)
+        self._add_form_row(form, "unknown_classes", unknown)
+        self._add_form_row(form, "class_color_preview", preview)
+        form.addRow(apply_button)
+        self.symbology_layout.addWidget(form_widget)
+
+        def apply():
+            settings["opacity"] = opacity.value()
+            settings["sync"] = sync.isChecked()
+            self.render_reference_layer(layer_id)
+
+        apply_button.clicked.connect(apply)
 
     def refresh_label_views(self, refresh_polygons=False):
         if self.label is None:
@@ -578,6 +785,7 @@ class MainWindow(QMainWindow):
             self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
         self.canvas.set_label_overlay(np.zeros((self.label.shape[0], self.label.shape[1], 4), dtype=np.uint8))
         self.canvas.set_polygon_items(self.polygons, self.class_colors, alpha=self.overlay_alpha)
+        self.canvas.set_layer_order(self.layer_panel.layer_order())
         self.class_panel.set_classes(self.polygon_class_summary(), self.class_names, self.class_colors)
         self.canvas.set_selected_geometry(self.selected_polygon.geometry if self.selected_polygon else None)
         self._update_edit_actions()

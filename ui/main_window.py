@@ -1,0 +1,910 @@
+import copy
+
+import numpy as np
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import (
+    QAction,
+    QFileDialog,
+    QLabel,
+    QDoubleSpinBox,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QSplitter,
+    QStatusBar,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+from __version__ import __version__
+from core.geometry_clean import clean_geometry
+from core.edit_tools import (
+    find_polygon_at,
+)
+from core.export import export_png, export_tiff, export_vector, prepare_polygons_for_export, rasterize_polygons
+from core.raster_io import RasterError, read_base_image, read_label
+from core.renderer import stretch_rgb
+from core.vectorize import LabelPolygon, label_extent_polygon, vectorize_label, vertex_count
+from data.color_table import color_for_class
+from ui.canvas import MapCanvas
+from ui.class_panel import ClassPanel
+from ui.dialogs import AddClassDialog, ClassSelectDialog
+from ui.i18n import translate
+from ui.layer_panel import LayerPanel
+
+
+class MainWindow(QMainWindow):
+    HISTORY_LIMIT = 30
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"LCZ Label Editor v{__version__}")
+        self.base = None
+        self.base_display = None
+        self.label = None
+        self.label_path = None
+        self.label_profile = None
+        self.polygons = []
+        self.selected_polygon = None
+        self.class_names = {}
+        self.class_colors = {}
+        self.overlay_alpha = 130
+        self.enhance_enabled = True
+        self.simplify_tolerance = 0.75
+        self.max_vertices = 500
+        self.lang = "en"
+        self.undo_stack = []
+        self.redo_stack = []
+        self.selected_vertex_index = None
+        self.next_polygon_id = 1
+
+        self.canvas = MapCanvas()
+        self.layer_panel = LayerPanel()
+        self.class_panel = ClassPanel()
+        self._build_ui()
+        self._connect()
+        self.apply_language()
+        self._update_edit_actions()
+
+    def tr_text(self, key, **kwargs):
+        return translate(self.lang, key, **kwargs)
+
+    def _build_ui(self):
+        self._build_menu()
+        self._build_toolbar()
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.addWidget(self.layer_panel)
+        left_layout.addWidget(self.class_panel, 1)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(10, 10, 10, 10)
+        self.side_title = QLabel()
+        self.side_title.setStyleSheet("font-weight: 600;")
+        right_layout.addWidget(self.side_title)
+        self.opacity_label = QLabel()
+        right_layout.addWidget(self.opacity_label)
+        self.alpha_slider = QSlider(Qt.Horizontal)
+        self.alpha_slider.setRange(0, 255)
+        self.alpha_slider.setValue(self.overlay_alpha)
+        right_layout.addWidget(self.alpha_slider)
+        self.simplify_label = QLabel()
+        right_layout.addWidget(self.simplify_label)
+        self.simplify_spin = QDoubleSpinBox()
+        self.simplify_spin.setRange(0.0, 8.0)
+        self.simplify_spin.setSingleStep(0.25)
+        self.simplify_spin.setDecimals(2)
+        self.simplify_spin.setValue(self.simplify_tolerance)
+        right_layout.addWidget(self.simplify_spin)
+        self.max_vertices_label = QLabel()
+        right_layout.addWidget(self.max_vertices_label)
+        self.max_vertices_spin = QSpinBox()
+        self.max_vertices_spin.setRange(50, 2000)
+        self.max_vertices_spin.setSingleStep(50)
+        self.max_vertices_spin.setValue(self.max_vertices)
+        right_layout.addWidget(self.max_vertices_spin)
+        self.enhance_button = QPushButton()
+        right_layout.addWidget(self.enhance_button)
+        self.export_tiff_button = QPushButton()
+        self.export_png_button = QPushButton()
+        self.export_vector_button = QPushButton()
+        right_layout.addWidget(self.export_tiff_button)
+        right_layout.addWidget(self.export_png_button)
+        right_layout.addWidget(self.export_vector_button)
+        right_layout.addStretch(1)
+
+        splitter = QSplitter()
+        splitter.addWidget(left)
+        splitter.addWidget(self.canvas)
+        splitter.addWidget(right)
+        splitter.setSizes([280, 900, 230])
+        self.setCentralWidget(splitter)
+        self.setStatusBar(QStatusBar())
+
+    def _build_menu(self):
+        self.file_menu = self.menuBar().addMenu("")
+        self.open_base_action = QAction(self)
+        self.open_label_action = QAction(self)
+        self.export_tiff_menu_action = QAction(self)
+        self.export_png_menu_action = QAction(self)
+        self.export_vector_menu_action = QAction(self)
+        self.file_menu.addAction(self.open_base_action)
+        self.file_menu.addAction(self.open_label_action)
+        self.file_menu.addSeparator()
+        self.file_menu.addAction(self.export_tiff_menu_action)
+        self.file_menu.addAction(self.export_png_menu_action)
+        self.file_menu.addAction(self.export_vector_menu_action)
+        self.open_base_action.triggered.connect(self.open_base_image)
+        self.open_label_action.triggered.connect(self.open_label)
+        self.export_tiff_menu_action.triggered.connect(self.export_as_tiff)
+        self.export_png_menu_action.triggered.connect(self.export_as_png)
+        self.export_vector_menu_action.triggered.connect(self.export_as_vector)
+
+        self.language_menu = self.menuBar().addMenu("")
+        self.english_action = QAction(self)
+        self.chinese_action = QAction(self)
+        self.english_action.triggered.connect(lambda: self.set_language("en"))
+        self.chinese_action.triggered.connect(lambda: self.set_language("zh"))
+        self.language_menu.addAction(self.english_action)
+        self.language_menu.addAction(self.chinese_action)
+
+        self.help_menu = self.menuBar().addMenu("")
+        self.shortcuts_action = QAction(self)
+        self.help_menu.addAction(self.shortcuts_action)
+        self.shortcuts_action.triggered.connect(self.show_shortcuts)
+
+    def _build_toolbar(self):
+        toolbar = QToolBar("Edit Tools")
+        self.addToolBar(Qt.TopToolBarArea, toolbar)
+        self.tool_actions = {}
+        for key, mode in [
+            ("select", "select"),
+            ("draw_polygon", "draw"),
+            ("edit", "edit"),
+            ("move_vertex", "move_vertex"),
+            ("move_edge", "move_edge"),
+            ("add_vertex", "add_vertex"),
+            ("delete_vertex", "delete_vertex"),
+            ("delete_polygon", "delete_polygon"),
+        ]:
+            action = QAction(self)
+            action.setData(key)
+            action.setCheckable(True)
+            action.triggered.connect(lambda checked, m=mode: self._set_mode(m))
+            toolbar.addAction(action)
+            self.tool_actions[mode] = action
+        toolbar.addSeparator()
+        self.undo_action = QAction(self)
+        self.redo_action = QAction(self)
+        self.delete_action = QAction(self)
+        self.export_action = QAction(self)
+        self.undo_action.setShortcut("Ctrl+Z")
+        self.redo_action.setShortcuts(["Ctrl+Y", "Ctrl+Shift+Z"])
+        self.delete_action.setShortcut("Ctrl+X")
+        toolbar.addAction(self.undo_action)
+        toolbar.addAction(self.redo_action)
+        toolbar.addAction(self.delete_action)
+        toolbar.addAction(self.export_action)
+        self.tool_actions["select"].setChecked(True)
+
+    def _connect(self):
+        self.canvas.polygon_clicked.connect(self.select_polygon_at)
+        self.canvas.polygon_double_clicked.connect(self.change_polygon_class_at)
+        self.canvas.draw_finished.connect(self.finish_draw_polygon)
+        self.canvas.delete_pressed.connect(self.handle_delete_key)
+        self.canvas.cancel_pressed.connect(lambda: self._set_mode("select"))
+        self.canvas.draw_limit_reached.connect(lambda: self._error(self.tr_text("too_many_vertices")))
+        self.canvas.geometry_committed.connect(self.commit_geometry_edit)
+        self.canvas.add_vertex_requested.connect(self.add_vertex_at)
+        self.canvas.delete_vertex_requested.connect(self.delete_vertex_at)
+        self.canvas.vertex_selected.connect(self.set_selected_vertex)
+        self.canvas.mouse_position.connect(lambda x, y: self.statusBar().showMessage(f"x={x:.1f}, y={y:.1f}"))
+        self.layer_panel.visibility_changed.connect(self.canvas.set_layer_visible)
+        self.layer_panel.opacity_changed.connect(self.canvas.set_layer_opacity)
+        self.alpha_slider.valueChanged.connect(self._set_overlay_alpha)
+        self.simplify_spin.valueChanged.connect(self._set_simplify_tolerance)
+        self.enhance_button.clicked.connect(self._toggle_enhance)
+        self.export_tiff_button.clicked.connect(self.export_as_tiff)
+        self.export_png_button.clicked.connect(self.export_as_png)
+        self.export_vector_button.clicked.connect(self.export_as_vector)
+        self.undo_action.triggered.connect(self.undo)
+        self.redo_action.triggered.connect(self.redo)
+        self.delete_action.triggered.connect(self.handle_delete_key)
+        self.export_action.triggered.connect(self.export_as_tiff)
+        self.class_panel.add_class_requested.connect(self.add_class)
+        self.class_panel.delete_class_requested.connect(self.delete_class)
+        self.class_panel.rename_class_requested.connect(self.rename_class)
+        self.class_panel.color_changed.connect(self.change_class_color)
+        self.class_panel.merge_class_requested.connect(self.merge_class)
+        self.max_vertices_spin.valueChanged.connect(self._set_max_vertices)
+
+    def set_language(self, lang):
+        self.lang = lang
+        self.apply_language()
+
+    def apply_language(self):
+        self.setWindowTitle(self.tr_text("app_title", version=__version__))
+        self.file_menu.setTitle(self.tr_text("file"))
+        self.language_menu.setTitle(self.tr_text("language"))
+        self.help_menu.setTitle(self.tr_text("help"))
+        self.open_base_action.setText(self.tr_text("open_base"))
+        self.open_label_action.setText(self.tr_text("open_label"))
+        self.export_tiff_menu_action.setText(self.tr_text("export_tiff"))
+        self.export_png_menu_action.setText(self.tr_text("export_png"))
+        self.export_vector_menu_action.setText(self.tr_text("export_vector"))
+        self.english_action.setText(self.tr_text("english"))
+        self.chinese_action.setText(self.tr_text("chinese"))
+        self.shortcuts_action.setText(self.tr_text("shortcut_keys"))
+        for mode, action in self.tool_actions.items():
+            key = action.data()
+            action.setText(self.tr_text(key))
+        self.undo_action.setText(self.tr_text("undo"))
+        self.redo_action.setText(self.tr_text("redo"))
+        self.delete_action.setText(self.tr_text("delete"))
+        self.export_action.setText(self.tr_text("export"))
+        self.side_title.setText(self.tr_text("symbology_export"))
+        self.opacity_label.setText(self.tr_text("label_opacity"))
+        self.simplify_label.setText(self.tr_text("simplify_tolerance"))
+        self.max_vertices_label.setText(self.tr_text("max_vertices"))
+        self.enhance_button.setText(self.tr_text("rgb_on") if self.enhance_enabled else self.tr_text("rgb_off"))
+        self.export_tiff_button.setText(self.tr_text("export_tiff_btn"))
+        self.export_png_button.setText(self.tr_text("export_png_btn"))
+        self.export_vector_button.setText(self.tr_text("export_vector_btn"))
+        self.layer_panel.set_language(self.lang)
+        self.class_panel.set_language(self.lang)
+
+    def _set_mode(self, mode):
+        if mode == "delete_polygon":
+            self.delete_selected_polygon()
+            mode = "edit"
+        for key, action in self.tool_actions.items():
+            action.setChecked(key == mode)
+        self.canvas.set_mode(mode)
+        self._update_edit_actions()
+        messages = {
+            "draw": self.tr_text("draw_status"),
+            "move_vertex": self.tr_text("move_vertex_status"),
+            "move_edge": self.tr_text("move_edge_status"),
+            "add_vertex": self.tr_text("add_vertex_status"),
+            "delete_vertex": self.tr_text("delete_vertex_status"),
+            "edit": self.tr_text("edit_status"),
+        }
+        self.statusBar().showMessage(messages.get(mode, self.tr_text("select_status")))
+
+    def _update_edit_actions(self):
+        edit_enabled = self.tool_actions.get("edit", QAction()).isChecked() or self.canvas.mode in {
+            "move_vertex",
+            "move_edge",
+            "add_vertex",
+            "delete_vertex",
+        }
+        for key in ["move_vertex", "move_edge", "add_vertex", "delete_vertex"]:
+            self.tool_actions[key].setEnabled(edit_enabled)
+        self.undo_action.setEnabled(bool(self.undo_stack))
+        self.redo_action.setEnabled(bool(self.redo_stack))
+
+    def _snapshot(self):
+        return {
+            "label": self.label.copy() if self.label is not None else None,
+            "polygons": copy.deepcopy(self.polygons),
+            "class_names": copy.deepcopy(self.class_names),
+            "class_colors": copy.deepcopy(self.class_colors),
+            "selected_id": self.selected_polygon.polygon_id if self.selected_polygon else None,
+        }
+
+    def _push_undo(self):
+        self.undo_stack.append(self._snapshot())
+        if len(self.undo_stack) > self.HISTORY_LIMIT:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+        self._update_edit_actions()
+
+    def _restore_snapshot(self, snapshot):
+        self.label = snapshot["label"].copy() if snapshot["label"] is not None else None
+        self.class_names = copy.deepcopy(snapshot["class_names"])
+        self.class_colors = copy.deepcopy(snapshot["class_colors"])
+        self.selected_polygon = None
+        self.selected_vertex_index = None
+        if self.label is not None:
+            self.polygons = copy.deepcopy(snapshot.get("polygons", []))
+            if not self.polygons:
+                self.polygons = vectorize_label(
+                    self.label,
+                    simplify_tolerance=self.simplify_tolerance,
+                    max_vertices=self.max_vertices,
+                )
+            self._sync_next_polygon_id()
+            selected_id = snapshot.get("selected_id")
+            self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
+        self.refresh_label_views()
+        self._update_edit_actions()
+
+    def _sync_next_polygon_id(self):
+        self.next_polygon_id = max([int(p.polygon_id) for p in self.polygons], default=0) + 1
+
+    def _new_polygon_id(self):
+        polygon_id = self.next_polygon_id
+        self.next_polygon_id += 1
+        return polygon_id
+
+    def _split_geometry_parts(self, geometry, min_area=1.0):
+        if geometry is None or geometry.is_empty:
+            return []
+        if geometry.geom_type == "Polygon":
+            return [geometry] if geometry.area >= min_area else []
+        if geometry.geom_type == "MultiPolygon":
+            return [part for part in geometry.geoms if part.area >= min_area]
+        return []
+
+    def _clean_edit_geometry(self, geometry):
+        cleaned = clean_geometry(
+            geometry,
+            simplify_tolerance=min(self.simplify_tolerance, 1.5),
+            max_vertices=self.max_vertices,
+            eps=0.25,
+        )
+        if cleaned.is_empty or not cleaned.is_valid or cleaned.area <= 0:
+            raise ValueError("Edited polygon geometry is invalid.")
+        return cleaned
+
+    def update_polygon_geometry(self, polygon_id, new_geometry):
+        target = next((p for p in self.polygons if p.polygon_id == polygon_id), None)
+        if target is None:
+            raise ValueError(f"Polygon id {polygon_id} was not found.")
+        if target.class_id is None:
+            raise ValueError(f"Polygon id {polygon_id} has no class_id.")
+        original_class = int(target.class_id)
+        original_id = int(target.polygon_id)
+        old_geometry = target.geometry
+        old_count = max(0, len(target.geometry.exterior.coords) - 1)
+        cleaned = self._clean_edit_geometry(new_geometry)
+        parts = self._split_geometry_parts(cleaned, min_area=1.0)
+        if not parts:
+            raise ValueError("Edited polygon became empty.")
+        parts = sorted(parts, key=lambda g: g.area, reverse=True)
+        new_count = max(0, len(parts[0].exterior.coords) - 1)
+        if new_count > max(old_count + 2, int(old_count * 1.1)):
+            raise ValueError(self.tr_text("edit_too_many_vertices"))
+
+        target.geometry = parts[0]
+        target.class_id = original_class
+        updated = [target]
+        for poly in self.polygons:
+            if poly.polygon_id == original_id:
+                continue
+            geom = poly.geometry
+            if geom.intersects(target.geometry):
+                geom = geom.difference(target.geometry)
+            split_parts = self._split_geometry_parts(geom, min_area=1.0)
+            for index, part in enumerate(split_parts):
+                cleaned_part = self._clean_edit_geometry(part)
+                if index == 0:
+                    poly.geometry = cleaned_part
+                    updated.append(poly)
+                else:
+                    updated.append(LabelPolygon(self._new_polygon_id(), poly.class_id, cleaned_part))
+
+        removed_area = old_geometry.difference(target.geometry)
+        for removed_part in self._split_geometry_parts(removed_area, min_area=1.0):
+            receiver = self._best_receiver_for_part(removed_part, updated, exclude_id=original_id)
+            if receiver is not None:
+                receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, removed_part]))
+
+        for part in parts[1:]:
+            updated.append(LabelPolygon(self._new_polygon_id(), original_class, part))
+        self.polygons = updated
+        self.selected_polygon = target
+        self.selected_vertex_index = None
+        self.refresh_polygon_item(original_id)
+        self.validate_polygon_store(require_graphics=False)
+        return target
+
+    def _best_receiver_for_part(self, geometry, polygons, exclude_id=None):
+        best = None
+        best_score = -1.0
+        for poly in polygons:
+            if exclude_id is not None and poly.polygon_id == exclude_id:
+                continue
+            if poly.geometry is None or poly.geometry.is_empty:
+                continue
+            shared = geometry.boundary.intersection(poly.geometry.boundary).length
+            if shared <= 0 and geometry.intersects(poly.geometry):
+                shared = geometry.intersection(poly.geometry).area
+            if shared > best_score:
+                best = poly
+                best_score = shared
+        if best is not None:
+            return best
+        candidates = [p for p in polygons if p.polygon_id != exclude_id and p.geometry is not None and not p.geometry.is_empty]
+        return min(candidates, key=lambda p: geometry.distance(p.geometry)) if candidates else None
+
+    def add_polygon_to_store(self, points, class_id):
+        new_geometry = self._clean_edit_geometry(Polygon(points))
+        new_id = self._new_polygon_id()
+        updated = []
+        for poly in self.polygons:
+            if poly.geometry.is_empty or not poly.geometry.intersects(new_geometry):
+                updated.append(poly)
+                continue
+            diff = poly.geometry.difference(new_geometry)
+            for index, part in enumerate(self._split_geometry_parts(diff, min_area=1.0)):
+                if index == 0:
+                    poly.geometry = self._clean_edit_geometry(part)
+                    updated.append(poly)
+                else:
+                    updated.append(LabelPolygon(self._new_polygon_id(), poly.class_id, self._clean_edit_geometry(part)))
+        new_poly = LabelPolygon(new_id, int(class_id), new_geometry)
+        updated.append(new_poly)
+        self.polygons = updated
+        self.selected_polygon = new_poly
+        self.selected_vertex_index = None
+        self.validate_polygon_store(require_graphics=False)
+        return new_poly
+
+    def refresh_polygon_item(self, polygon_id):
+        polygon = next((p for p in self.polygons if p.polygon_id == polygon_id), None)
+        if polygon is not None:
+            self.canvas.refresh_polygon_item(polygon, self.class_colors, alpha=self.overlay_alpha)
+
+    def polygon_class_summary(self):
+        summary = {}
+        for poly in self.polygons:
+            cid = int(poly.class_id)
+            entry = summary.setdefault(cid, {"pixels": 0, "polygons": 0})
+            entry["polygons"] += 1
+            entry["pixels"] += int(round(poly.geometry.area)) if poly.geometry is not None else 0
+        for cid in self.class_names:
+            summary.setdefault(int(cid), {"pixels": 0, "polygons": 0})
+        return summary
+
+    def validate_polygon_store(self, require_graphics=True):
+        errors = []
+        seen = set()
+        class_ids = set(int(k) for k in self.class_names.keys())
+        for index, poly in enumerate(self.polygons):
+            if getattr(poly, "polygon_id", None) is None:
+                errors.append(f"Polygon at index {index} has no id.")
+                continue
+            if poly.polygon_id in seen:
+                errors.append(f"Duplicate polygon id {poly.polygon_id}.")
+            seen.add(poly.polygon_id)
+            if getattr(poly, "class_id", None) is None:
+                errors.append(f"Polygon {poly.polygon_id} has no class_id.")
+            elif int(poly.class_id) not in class_ids:
+                errors.append(f"Polygon {poly.polygon_id} has missing class_id {poly.class_id}.")
+            if poly.geometry is None or poly.geometry.is_empty:
+                errors.append(f"Polygon {poly.polygon_id} has empty geometry.")
+            elif not poly.geometry.is_valid:
+                errors.append(f"Polygon {poly.polygon_id} has invalid geometry.")
+        if self.selected_polygon is not None and self.selected_polygon.polygon_id not in seen:
+            errors.append(f"Selected polygon id {self.selected_polygon.polygon_id} is not in polygon store.")
+        if require_graphics:
+            item_ids = set(self.canvas.polygon_items.keys())
+            missing_items = seen - item_ids
+            stale_items = item_ids - seen
+            if missing_items:
+                errors.append(f"Missing graphics items for polygon ids: {sorted(missing_items)[:10]}")
+            if stale_items:
+                errors.append(f"Stale graphics items for polygon ids: {sorted(stale_items)[:10]}")
+        if errors:
+            message = "\n".join(errors)
+            print("Polygon store validation failed:\n" + message)
+            raise ValueError(message)
+        return True
+
+    def undo(self):
+        if not self.undo_stack:
+            return
+        self.redo_stack.append(self._snapshot())
+        self._restore_snapshot(self.undo_stack.pop())
+
+    def redo(self):
+        if not self.redo_stack:
+            return
+        self.undo_stack.append(self._snapshot())
+        self._restore_snapshot(self.redo_stack.pop())
+
+    def open_base_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, self.tr_text("open_base_dialog"), "", "Images (*.png *.tif *.tiff)")
+        if not path:
+            return
+        try:
+            self.base = read_base_image(path)
+        except RasterError as exc:
+            self._error(str(exc))
+            return
+        self.base_display = stretch_rgb(self.base.array, enabled=self.enhance_enabled)
+        self.canvas.set_base_image(self.base_display)
+        self.layer_panel.add_layer("Base Image", "Base Image", opacity=1.0)
+        self.statusBar().showMessage(self.tr_text("base_opened", path=path))
+
+    def open_label(self):
+        if self.base is None:
+            self._error(self.tr_text("please_open_base"))
+            return
+        path, _ = QFileDialog.getOpenFileName(self, self.tr_text("open_label_dialog"), "", "Labels (*.png *.tif *.tiff)")
+        if not path:
+            return
+        try:
+            data = read_label(path, expected_shape=self.base.array.shape[:2])
+            self.label = data.array.copy()
+            self.label_path = path
+            self.label_profile = data.profile
+            self.polygons = vectorize_label(
+                self.label,
+                simplify_tolerance=self.simplify_tolerance,
+                max_vertices=self.max_vertices,
+            )
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        warnings = [p for p in self.polygons if vertex_count(p.geometry) > self.max_vertices]
+        if warnings:
+            QMessageBox.warning(
+                self,
+                self.tr_text("complex_polygon"),
+                self.tr_text("complex_polygon_msg", count=len(warnings), max_vertices=self.max_vertices),
+            )
+        for class_id in np.unique(self.label):
+            cid = int(class_id)
+            self.class_names.setdefault(cid, f"Class {cid}")
+            self.class_colors.setdefault(cid, color_for_class(cid))
+        self.layer_panel.add_layer("Label", "Label", opacity=1.0, editable=True)
+        self._sync_next_polygon_id()
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.refresh_label_views()
+        try:
+            self.validate_polygon_store()
+        except Exception as exc:
+            self._error(str(exc))
+        self.statusBar().showMessage(self.tr_text("label_vectorized", count=len(self.polygons)))
+
+    def refresh_label_views(self, refresh_polygons=False):
+        if self.label is None:
+            self.canvas.set_selected_geometry(None)
+            return
+        selected_id = self.selected_polygon.polygon_id if self.selected_polygon else None
+        if refresh_polygons:
+            for poly in self.polygons:
+                poly.geometry = self._clean_edit_geometry(poly.geometry)
+            self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
+        self.canvas.set_label_overlay(np.zeros((self.label.shape[0], self.label.shape[1], 4), dtype=np.uint8))
+        self.canvas.set_polygon_items(self.polygons, self.class_colors, alpha=self.overlay_alpha)
+        self.class_panel.set_classes(self.polygon_class_summary(), self.class_names, self.class_colors)
+        self.canvas.set_selected_geometry(self.selected_polygon.geometry if self.selected_polygon else None)
+        self._update_edit_actions()
+
+    def select_polygon_at(self, x, y):
+        if self.label is None:
+            return
+        polygon = find_polygon_at(self.polygons, x, y)
+        self.selected_polygon = polygon
+        self.canvas.set_selected_geometry(polygon.geometry if polygon else None)
+        self.selected_vertex_index = None
+        if polygon:
+            self.statusBar().showMessage(
+                self.tr_text(
+                    "selected_polygon",
+                    polygon_id=polygon.polygon_id,
+                    class_id=polygon.class_id,
+                    vertices=max(0, len(polygon.geometry.exterior.coords) - 1),
+                )
+            )
+
+    def change_polygon_class_at(self, x, y):
+        if self.label is None:
+            self._error(self.tr_text("no_editable_label"))
+            return
+        polygon = find_polygon_at(self.polygons, x, y)
+        if polygon is None:
+            return
+        dialog = ClassSelectDialog(self.class_names.keys(), current=polygon.class_id, parent=self, lang=self.lang)
+        if dialog.exec_() == dialog.Accepted:
+            self._push_undo()
+            polygon.class_id = dialog.class_id()
+            self.selected_polygon = polygon
+            self.refresh_label_views()
+            try:
+                self.validate_polygon_store()
+            except Exception as exc:
+                self.undo()
+                self._error(str(exc))
+
+    def finish_draw_polygon(self, points):
+        if self.label is None:
+            self._error(self.tr_text("no_editable_label"))
+            return
+        if len(points) > self.canvas.max_draw_points:
+            self._error(self.tr_text("too_many_vertices"))
+            return
+        dialog = ClassSelectDialog(self.class_names.keys(), parent=self, lang=self.lang)
+        if dialog.exec_() != dialog.Accepted:
+            return
+        try:
+            self._push_undo()
+            self.add_polygon_to_store(points, dialog.class_id())
+        except Exception as exc:
+            self.undo()
+            self._error(str(exc))
+            return
+        self.refresh_label_views()
+        try:
+            self.validate_polygon_store()
+        except Exception as exc:
+            self.undo()
+            self._error(str(exc))
+
+    def commit_geometry_edit(self, coords):
+        if self.selected_polygon is None:
+            return
+        old_count = len(self.canvas.selected_coords)
+        try:
+            new_geometry = Polygon(coords)
+            self._push_undo()
+            selected_id = self.selected_polygon.polygon_id
+            self.update_polygon_geometry(selected_id, new_geometry)
+        except Exception as exc:
+            self.undo()
+            self._error(str(exc))
+            return
+        new_count = len(list(new_geometry.exterior.coords)) - 1
+        if new_count > max(old_count + 2, int(old_count * 1.1)):
+            self.undo()
+            self._error(self.tr_text("edit_too_many_vertices"))
+            return
+        self.refresh_label_views()
+        try:
+            self.validate_polygon_store()
+        except Exception as exc:
+            self.undo()
+            self._error(str(exc))
+
+    def add_vertex_at(self, x, y):
+        if self.selected_polygon is None:
+            return
+        coords = list(self.canvas.selected_coords)
+        if len(coords) >= self.max_vertices:
+            self._error(self.tr_text("current_polygon_too_many"))
+            return
+        edge_index = self.canvas._nearest_edge(x, y)
+        if edge_index is None:
+            return
+        coords.insert(edge_index + 1, (x, y))
+        self.commit_geometry_edit(coords)
+
+    def delete_vertex_at(self, x, y):
+        if self.selected_polygon is None:
+            return
+        coords = list(self.canvas.selected_coords)
+        if len(coords) <= 3:
+            self._error(self.tr_text("polygon_min_vertices"))
+            return
+        vertex_index = self.canvas._nearest_vertex(x, y)
+        if vertex_index is None:
+            return
+        coords.pop(vertex_index)
+        self.commit_geometry_edit(coords)
+
+    def handle_delete_key(self):
+        if self.selected_vertex_index is not None and self.selected_polygon is not None:
+            coords = list(self.canvas.selected_coords)
+            if 0 <= self.selected_vertex_index < len(coords):
+                x, y = coords[self.selected_vertex_index]
+                self.delete_vertex_at(x, y)
+                return
+        if self.selected_polygon is None:
+            self.statusBar().showMessage(self.tr_text("nothing_selected"))
+            return
+        self.delete_selected_polygon()
+
+    def set_selected_vertex(self, index):
+        self.selected_vertex_index = index if index >= 0 else None
+
+    def delete_selected_polygon(self):
+        if self.selected_polygon is None:
+            return
+        try:
+            self._push_undo()
+            target = self.selected_polygon
+            neighbor = None
+            best_shared = -1.0
+            for poly in self.polygons:
+                if poly.polygon_id == target.polygon_id:
+                    continue
+                if not poly.geometry.intersects(target.geometry):
+                    continue
+                shared = poly.geometry.boundary.intersection(target.geometry.boundary).length
+                if shared > best_shared:
+                    best_shared = shared
+                    neighbor = poly
+            if neighbor is None:
+                raise ValueError("This polygon has no mergeable neighbor.")
+            neighbor.geometry = self._clean_edit_geometry(unary_union([neighbor.geometry, target.geometry]))
+            self.polygons = [p for p in self.polygons if p.polygon_id != target.polygon_id]
+        except Exception as exc:
+            self.undo()
+            self._error(str(exc))
+            return
+        self.selected_polygon = None
+        self.selected_vertex_index = None
+        self.refresh_label_views()
+        try:
+            self.validate_polygon_store()
+        except Exception as exc:
+            self.undo()
+            self._error(str(exc))
+
+    def add_class(self):
+        dialog = AddClassDialog(self, lang=self.lang)
+        if dialog.exec_() != dialog.Accepted:
+            return
+        class_id = dialog.class_id()
+        if class_id > 25:
+            self._error(self.tr_text("new_class_limit"))
+            return
+        self._push_undo()
+        self.class_names.setdefault(class_id, f"Class {class_id}")
+        self.class_colors.setdefault(class_id, color_for_class(class_id))
+        self.refresh_label_views()
+
+    def delete_class(self, class_id):
+        if any(int(poly.class_id) == int(class_id) for poly in self.polygons):
+            self._error(self.tr_text("class_has_pixels"))
+            return
+        self._push_undo()
+        self.class_names.pop(class_id, None)
+        self.class_colors.pop(class_id, None)
+        self.refresh_label_views()
+
+    def rename_class(self, class_id, name):
+        self._push_undo()
+        self.class_names[class_id] = name
+        self.refresh_label_views()
+
+    def change_class_color(self, class_id, color):
+        self._push_undo()
+        self.class_colors[class_id] = color
+        self.refresh_label_views()
+
+    def merge_class(self, source, target):
+        if self.label is None:
+            return
+        self._push_undo()
+        self.label[self.label == source] = np.uint8(target)
+        for poly in self.polygons:
+            if poly.class_id == source:
+                poly.class_id = target
+        self.class_names.pop(source, None)
+        self.class_colors.pop(source, None)
+        self.refresh_label_views()
+
+    def show_shortcuts(self):
+        QMessageBox.information(
+            self,
+            self.tr_text("shortcut_keys"),
+            self.tr_text("shortcuts_text"),
+        )
+
+    def _prepare_export(self):
+        if self.label is None:
+            self._error(self.tr_text("no_editable_label"))
+            return False
+        try:
+            self.polygons = prepare_polygons_for_export(self.polygons, label=None, min_area=2.0)
+            self._sync_next_polygon_id()
+        except Exception as exc:
+            self._error(str(exc))
+            return False
+        warning = self._export_topology_warning()
+        if warning:
+            reply = QMessageBox.question(
+                self,
+                self.tr_text("topology_warning"),
+                warning + "\n\n" + self.tr_text("continue_export"),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return False
+        self.refresh_label_views()
+        try:
+            self.validate_polygon_store()
+        except Exception as exc:
+            self._error(str(exc))
+            return False
+        return True
+
+    def _export_topology_warning(self):
+        if not self.polygons or self.label is None:
+            return None
+        try:
+            extent = label_extent_polygon(self.label.shape[1], self.label.shape[0])
+            geoms = [p.geometry for p in self.polygons if not p.geometry.is_empty]
+            union = unary_union(geoms)
+            gap = extent.difference(union).area
+            extra = union.difference(extent).area
+            overlap = max(0.0, sum(g.area for g in geoms) - union.area)
+        except Exception as exc:
+            return f"Topology check failed: {exc}"
+        messages = []
+        if gap > 2.0:
+            messages.append(f"Gap area: {gap:.2f} px")
+        if overlap > 2.0:
+            messages.append(f"Overlap area: {overlap:.2f} px")
+        if extra > 2.0:
+            messages.append(f"Outside extent area: {extra:.2f} px")
+        return "\n".join(messages) if messages else None
+
+    def export_as_tiff(self):
+        if not self._prepare_export():
+            return
+        path, _ = QFileDialog.getSaveFileName(self, self.tr_text("export_tiff"), "", "TIFF (*.tif *.tiff)")
+        if not path:
+            return
+        try:
+            export_label = rasterize_polygons(self.polygons, self.label.shape)
+            export_tiff(export_label, path, self.label_profile)
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        QMessageBox.information(self, self.tr_text("export_complete"), self.tr_text("exported", path=path))
+
+    def export_as_png(self):
+        if not self._prepare_export():
+            return
+        path, _ = QFileDialog.getSaveFileName(self, self.tr_text("export_png"), "", "PNG (*.png)")
+        if not path:
+            return
+        try:
+            export_label = rasterize_polygons(self.polygons, self.label.shape)
+            export_png(export_label, path)
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        QMessageBox.information(self, self.tr_text("export_complete"), self.tr_text("exported", path=path))
+
+    def export_as_vector(self):
+        if not self._prepare_export():
+            return
+        path, _ = QFileDialog.getSaveFileName(self, self.tr_text("export_vector"), "", "GeoPackage (*.gpkg);;Shapefile (*.shp)")
+        if not path:
+            return
+        try:
+            export_vector(self.polygons, path, self.class_names, crs=self.base.crs if self.base else None)
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        QMessageBox.information(self, self.tr_text("export_complete"), self.tr_text("exported", path=path))
+
+    def _set_overlay_alpha(self, value):
+        self.overlay_alpha = int(value)
+        self.refresh_label_views()
+
+    def _set_simplify_tolerance(self, value):
+        self.simplify_tolerance = float(value)
+        if self.label is not None:
+            self.refresh_label_views(refresh_polygons=True)
+
+    def _set_max_vertices(self, value):
+        self.max_vertices = int(value)
+        if self.label is not None:
+            self.refresh_label_views(refresh_polygons=True)
+
+    def _toggle_enhance(self):
+        if self.base is None:
+            return
+        self.enhance_enabled = not self.enhance_enabled
+        self.enhance_button.setText(self.tr_text("rgb_on") if self.enhance_enabled else self.tr_text("rgb_off"))
+        self.base_display = stretch_rgb(self.base.array, enabled=self.enhance_enabled)
+        self.canvas.set_base_image(self.base_display)
+
+    def _error(self, message):
+        QMessageBox.critical(self, self.tr_text("error"), message)

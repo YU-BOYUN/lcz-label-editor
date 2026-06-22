@@ -1,0 +1,5 @@
+conda create -n lcz-editor python=3.10 -y
+conda activate lcz-editor
+cd Your_Path
+pip install -r requirements.txt
+python main.py

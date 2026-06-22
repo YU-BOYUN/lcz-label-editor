@@ -11,7 +11,7 @@ Yu, Boyun (2026). LCZ Label Editor (v0.2.0). GitHub. https://github.com/YU-BOYUN
 
 # LCZ Label Editor
 
-**Version:** 0.1.0
+**Version:** 0.2.0
 
 LCZ Label Editor is a lightweight desktop tool for visualizing, vectorizing, and editing raster-based Local Climate Zone (LCZ) label maps. It is designed for remote-sensing label correction workflows where users need to inspect class maps, draw new sample polygons, adjust polygon vertices or edges, change class IDs, and export clean single-band label files.
 

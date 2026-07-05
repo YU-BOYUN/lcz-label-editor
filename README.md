@@ -26,6 +26,9 @@ The editor uses an authoritative polygon store for editing. After a label is loa
 - Limit max vertices per polygon, configurable in the UI.
 - Display colored LCZ classes over the base image.
 - Manage layers, opacity, class names, and class colors.
+- Add auxiliary raster layers and display them either as RGB composites or as single-band colormapped rasters.
+- Adjust auxiliary raster symbology with stretch modes, gamma, band selection, color ramps, manual min/max, and opacity.
+- Identify pixel values from the currently selected layer with the `i` tool.
 - Select polygons and double-click to change class ID.
 - Draw new polygons to cover existing label regions.
 - Move vertices, move edges, add vertices, and delete vertices.
@@ -38,6 +41,7 @@ The editor uses an authoritative polygon store for editing. After a label is loa
   - Tianditu Satellite
   - Mapbox Satellite
   - Custom XYZ tile URL
+- Cache rendered online basemaps beside the opened base image for faster reuse.
 - Export as:
   - single-band TIFF
   - single-band PNG
@@ -70,11 +74,15 @@ python main.py
 1. Open a base image with `File -> Open Base Image`.
 2. Open a label raster with `File -> Open Label`.
 3. Adjust layer visibility and opacity in the Layers panel.
-4. Manage class names and colors in the Classes panel.
-5. Use `Select` to click polygons; double-click a polygon to change class.
-6. Use `Draw Polygon` to add a new polygon.
-7. Use `Edit`, `Move Vertex`, `Move Edge`, `Add Vertex`, and `Delete Vertex` to refine boundaries.
-8. Export results with `Export TIFF`, `Export PNG`, or `Export Vector`.
+4. Optionally add reference layers with `File -> Add Auxiliary Raster`, `File -> Add Reference Label`, or `Basemap -> Add Online Basemap`.
+5. Select a layer in the Layers panel and adjust its visualization in the right-side `Layer Symbology` panel.
+6. For auxiliary rasters, choose `rgb` for three-band display or `single` for one-band colormap display.
+7. Use the `i` tool to click the currently selected layer and read pixel values in the bottom status area.
+8. Manage class names and colors in the Classes panel.
+9. Use `Select` to click polygons; double-click a polygon to change class.
+10. Use `Draw Polygon` to add a new polygon.
+11. Use `Edit`, `Move Vertex`, `Move Edge`, `Add Vertex`, and `Delete Vertex` to refine boundaries.
+12. Export results with `Export TIFF`, `Export PNG`, or `Export Vector`.
 
 ## Keyboard and Mouse Shortcuts
 
@@ -99,6 +107,8 @@ python main.py
 - Image dimensions must not exceed `5000 x 5000`.
 - Projection handling is intentionally minimal; pixel coordinates are used when no CRS is available.
 - Online basemaps require a georeferenced base TIFF with a valid CRS. Most public satellite tile providers require an API token/key.
+- AMap Satellite and Esri World Imagery can be added without a key; Tianditu and Mapbox expose official key/token workflows from the basemap dialog.
+- Rendered online basemap images are cached in `lcz_basemap_cache` next to the opened base image.
 
 ## Current Limitations
 
@@ -126,6 +136,9 @@ LCZ Label Editor 是一个轻量级桌面工具，用于 LCZ 栅格标签图的�
 - 支持单个 polygon 最大节点数限制，可在 UI 中调整。
 - 彩色显示 LCZ 类别并叠加到底图上。
 - 支持图层显示/隐藏、透明度、类别名和类别颜色管理。
+- 支持添加辅助影像图层，并以 RGB 合成或单波段色带方式显示。
+- 支持在右侧 Layer Symbology 面板中设置辅助影像的显示模式、波段、拉伸、gamma、色带、手动 min/max 和透明度。
+- 支持使用工具栏 `i` 工具读取当前选中图层的像元值。
 - 点击选择 polygon，双击修改类别。
 - 绘制新 polygon 覆盖已有 label 区域。
 - 支持移动节点、移动边、增加节点、删除节点。
@@ -138,6 +151,7 @@ LCZ Label Editor 是一个轻量级桌面工具，用于 LCZ 栅格标签图的�
   - 天地图影像
   - Mapbox Satellite
   - 自定义 XYZ 瓦片 URL
+- 在线底图会缓存到当前 base image 所在目录，便于下次快速复用。
 - 支持导出：
   - 单波段 TIFF
   - 单波段 PNG
@@ -170,11 +184,15 @@ python main.py
 1. 使用 `File -> Open Base Image` 打开底图。
 2. 使用 `File -> Open Label` 打开 label 栅格。
 3. 在 Layers 面板调整图层显示和透明度。
-4. 在 Classes 面板管理类别名称和颜色。
-5. 使用 `Select` 点击 polygon；双击 polygon 修改类别。
-6. 使用 `Draw Polygon` 新增 polygon。
-7. 使用 `Edit`、`Move Vertex`、`Move Edge`、`Add Vertex`、`Delete Vertex` 编辑边界。
-8. 使用 `Export TIFF`、`Export PNG` 或 `Export Vector` 导出结果。
+4. 可使用 `File -> Add Auxiliary Raster`、`File -> Add Reference Label` 或 `Basemap -> Add Online Basemap` 添加参考图层。
+5. 在 Layers 面板选中图层后，可在右侧 `Layer Symbology` 面板调整显示方式。
+6. 对辅助影像，可选择 `rgb` 三波段显示，或选择 `single` 单波段色带显示。
+7. 使用工具栏 `i` 工具点击当前选中图层，在底部状态区读取像元值。
+8. 在 Classes 面板管理类别名称和颜色。
+9. 使用 `Select` 点击 polygon；双击 polygon 修改类别。
+10. 使用 `Draw Polygon` 新增 polygon。
+11. 使用 `Edit`、`Move Vertex`、`Move Edge`、`Add Vertex`、`Delete Vertex` 编辑边界。
+12. 使用 `Export TIFF`、`Export PNG` 或 `Export Vector` 导出结果。
 
 ## 快捷键
 
@@ -199,6 +217,8 @@ python main.py
 - 图像尺寸不能超过 `5000 x 5000`。
 - 暂不强制处理投影；没有 CRS 时使用像素坐标。
 - 在线底图需要主底图是带有效 CRS 的地理参考 TIFF。多数公开卫星瓦片服务需要 API token/key。
+- 高德卫星影像和 Esri World Imagery 可免 key 添加；天地图和 Mapbox 可在添加底图窗口中跳转到官方 key/token 页面。
+- 渲染后的在线底图会缓存到 base image 同级目录下的 `lcz_basemap_cache` 文件夹。
 
 ## 当前限制
 

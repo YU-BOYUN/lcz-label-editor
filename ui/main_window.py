@@ -856,13 +856,14 @@ class MainWindow(QMainWindow):
         if s.get("display_mode", "rgb") == "rgb" and data.shape[0] >= 3:
             rgb = render_aux_rgb(data, s["red"], s["green"], s["blue"], s["stretch"], s["gamma"])
         else:
+            manual_minmax = s.get("stretch") == "manual"
             rgb = render_aux_single(
                 data,
                 s["colormap"],
                 s["stretch"],
                 s["gamma"],
-                s["vmin"],
-                s["vmax"],
+                s["vmin"] if manual_minmax else None,
+                s["vmax"] if manual_minmax else None,
                 s["invert"],
                 band=s.get("single_band", 1),
             )
@@ -954,7 +955,7 @@ class MainWindow(QMainWindow):
         self._add_form_row(form, "min_value", vmin)
         self._add_form_row(form, "max_value", vmax)
         self._add_form_row(form, "invert_colormap", invert)
-        stretch = QComboBox(); stretch.addItems(["none", "minmax", "percentile", "gamma"])
+        stretch = QComboBox(); stretch.addItems(["none", "minmax", "percentile", "gamma", "manual"])
         stretch.setCurrentText(settings["stretch"])
         gamma = QDoubleSpinBox(); gamma.setRange(0.05, 5.0); gamma.setSingleStep(0.05); gamma.setValue(settings["gamma"])
         opacity = QDoubleSpinBox(); opacity.setRange(0.0, 1.0); opacity.setSingleStep(0.05); opacity.setValue(settings["opacity"])
@@ -981,7 +982,8 @@ class MainWindow(QMainWindow):
                 settings["red"] = red.value(); settings["green"] = green.value(); settings["blue"] = blue.value()
             settings["single_band"] = single_band.value()
             settings["colormap"] = cmap.currentText(); settings["invert"] = invert.isChecked()
-            settings["vmin"] = vmin.value(); settings["vmax"] = vmax.value()
+            settings["vmin"] = vmin.value() if settings["stretch"] == "manual" else None
+            settings["vmax"] = vmax.value() if settings["stretch"] == "manual" else None
             self.render_auxiliary_layer(layer_id)
             self.refresh_legend()
 

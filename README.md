@@ -33,6 +33,8 @@ The editor uses an authoritative polygon store for editing. After a label is loa
 - Undo / redo editing operations.
 - Runtime language switch: English / 中文.
 - Add georeferenced online satellite basemaps as display-only layers:
+  - AMap Satellite (China, no key required)
+  - Esri World Imagery (no key required)
   - Tianditu Satellite
   - Mapbox Satellite
   - Custom XYZ tile URL
@@ -131,6 +133,8 @@ LCZ Label Editor 是一个轻量级桌面工具，用于 LCZ 栅格标签图的�
 - 支持撤回 / 重做。
 - 支持运行时语言切换：English / 中文。
 - 支持添加带地理参考的在线卫星底图作为只显示的参考图层：
+  - 高德卫星影像（中国可用，免 key）
+  - Esri World Imagery（免 key）
   - 天地图影像
   - Mapbox Satellite
   - 自定义 XYZ 瓦片 URL

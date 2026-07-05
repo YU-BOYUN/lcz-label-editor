@@ -21,9 +21,26 @@ class OnlineBasemapProvider:
     requires_token: bool = False
     token_name: str = "token"
     attribution: str = ""
+    key_url: str = ""
+    subdomains: tuple[str, ...] = ("0", "1", "2", "3", "4", "5", "6", "7")
 
 
 PROVIDERS = {
+    "amap_satellite": OnlineBasemapProvider(
+        key="amap_satellite",
+        name="AMap Satellite (China)",
+        url_template="https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}",
+        requires_token=False,
+        attribution="AMap",
+        subdomains=("1", "2", "3", "4"),
+    ),
+    "esri_world_imagery": OnlineBasemapProvider(
+        key="esri_world_imagery",
+        name="Esri World Imagery",
+        url_template="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        requires_token=False,
+        attribution="Esri",
+    ),
     "tianditu_img": OnlineBasemapProvider(
         key="tianditu_img",
         name="Tianditu Satellite",
@@ -36,6 +53,8 @@ PROVIDERS = {
         requires_token=True,
         token_name="tk",
         attribution="Tianditu",
+        key_url="https://console.tianditu.gov.cn/api/key",
+        subdomains=("0", "1", "2", "3", "4", "5", "6", "7"),
     ),
     "mapbox_satellite": OnlineBasemapProvider(
         key="mapbox_satellite",
@@ -44,6 +63,7 @@ PROVIDERS = {
         requires_token=True,
         token_name="access_token",
         attribution="Mapbox",
+        key_url="https://console.mapbox.com/account/access-tokens/",
     ),
     "custom_xyz": OnlineBasemapProvider(
         key="custom_xyz",
@@ -75,7 +95,9 @@ def _mercator_to_pixel(x, y, zoom):
 
 
 def _format_url(template, provider_key, x, y, z, token=""):
-    subdomain = str((int(x) + int(y)) % 8)
+    provider = PROVIDERS.get(provider_key)
+    subdomains = provider.subdomains if provider and provider.subdomains else ("0",)
+    subdomain = subdomains[(int(x) + int(y)) % len(subdomains)]
     return template.format(x=int(x), y=int(y), z=int(z), s=subdomain, token=urllib.parse.quote(token or ""))
 
 

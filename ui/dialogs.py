@@ -1,3 +1,5 @@
+from PyQt5.QtCore import QUrl
+from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QComboBox,
     QDialog,
@@ -6,6 +8,7 @@ from PyQt5.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSpinBox,
 )
 
@@ -72,14 +75,46 @@ class OnlineBasemapDialog(QDialog):
         self.token_edit.setEchoMode(QLineEdit.Password)
         self.url_edit = QLineEdit()
         self.url_edit.setPlaceholderText("https://.../{z}/{x}/{y}...")
+        self.hint_label = QLabel()
+        self.hint_label.setWordWrap(True)
+        self.token_label = QLabel(translate(lang, "basemap_token"))
+        self.url_label = QLabel(translate(lang, "basemap_custom_url"))
+        self.key_button = QPushButton(translate(lang, "basemap_get_key"))
         layout.addRow(translate(lang, "basemap_provider"), self.provider_combo)
         layout.addRow(translate(lang, "basemap_zoom"), self.zoom_spin)
-        layout.addRow(translate(lang, "basemap_token"), self.token_edit)
-        layout.addRow(translate(lang, "basemap_custom_url"), self.url_edit)
+        layout.addRow(self.token_label, self.token_edit)
+        layout.addRow(self.url_label, self.url_edit)
+        layout.addRow(self.key_button)
+        layout.addRow(self.hint_label)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+        self.provider_combo.currentIndexChanged.connect(lambda: self._update_provider_fields(lang))
+        self.key_button.clicked.connect(self._open_key_page)
+        self._update_provider_fields(lang)
+
+    def _update_provider_fields(self, lang):
+        key = self.provider_combo.currentData()
+        provider = self.providers.get(key)
+        needs_token = bool(provider and provider.requires_token)
+        is_custom = key == "custom_xyz"
+        self.token_label.setVisible(needs_token)
+        self.token_edit.setVisible(needs_token)
+        self.url_label.setVisible(is_custom)
+        self.url_edit.setVisible(is_custom)
+        self.key_button.setVisible(bool(provider and provider.key_url))
+        if needs_token:
+            self.hint_label.setText(translate(lang, "basemap_token_hint"))
+        elif is_custom:
+            self.hint_label.setText(translate(lang, "basemap_custom_hint"))
+        else:
+            self.hint_label.setText(translate(lang, "basemap_no_token_hint"))
+
+    def _open_key_page(self):
+        provider = self.providers.get(self.provider_combo.currentData())
+        if provider and provider.key_url:
+            QDesktopServices.openUrl(QUrl(provider.key_url))
 
     def values(self):
         return {

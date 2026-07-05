@@ -26,6 +26,7 @@ class MapCanvas(QGraphicsView):
     add_vertex_requested = pyqtSignal(float, float)
     delete_vertex_requested = pyqtSignal(float, float)
     vertex_selected = pyqtSignal(int)
+    identify_requested = pyqtSignal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -351,6 +352,9 @@ class MapCanvas(QGraphicsView):
             self.drawing_points.append((x, y))
             self._update_draw_path(x, y)
             self._refresh_draw_markers()
+            return
+        if event.button() == Qt.LeftButton and self.mode == "identify":
+            self.identify_requested.emit(x, y)
             return
         if event.button() == Qt.LeftButton and self.mode == "move_vertex":
             idx = self._nearest_vertex(x, y)

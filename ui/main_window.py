@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 
 import numpy as np
 from PyQt5.QtCore import Qt
@@ -72,6 +73,7 @@ class MainWindow(QMainWindow):
         self.online_basemap_layers = {}
         self.layer_counter = 1
         self.next_polygon_id = 1
+        self.identify_previous_mode = "select"
 
         self.canvas = MapCanvas()
         self.layer_panel = LayerPanel()
@@ -148,7 +150,12 @@ class MainWindow(QMainWindow):
         splitter.addWidget(right)
         splitter.setSizes([280, 900, 230])
         self.setCentralWidget(splitter)
-        self.setStatusBar(QStatusBar())
+        status = QStatusBar()
+        self.identify_value_label = QLabel()
+        self.identify_value_label.setMinimumWidth(360)
+        self.identify_value_label.setAlignment(Qt.AlignCenter)
+        status.addPermanentWidget(self.identify_value_label, 1)
+        self.setStatusBar(status)
 
     def _build_menu(self):
         self.file_menu = self.menuBar().addMenu("")
@@ -218,9 +225,14 @@ class MainWindow(QMainWindow):
         self.redo_action = QAction(self)
         self.delete_action = QAction(self)
         self.export_action = QAction(self)
+        self.identify_action = QAction("i", self)
+        self.identify_action.setCheckable(True)
+        self.identify_action.setToolTip("Identify")
         self.undo_action.setShortcut("Ctrl+Z")
         self.redo_action.setShortcuts(["Ctrl+Y", "Ctrl+Shift+Z"])
         self.delete_action.setShortcut("Ctrl+X")
+        toolbar.addAction(self.identify_action)
+        toolbar.addSeparator()
         toolbar.addAction(self.undo_action)
         toolbar.addAction(self.redo_action)
         toolbar.addAction(self.delete_action)
@@ -238,6 +250,7 @@ class MainWindow(QMainWindow):
         self.canvas.add_vertex_requested.connect(self.add_vertex_at)
         self.canvas.delete_vertex_requested.connect(self.delete_vertex_at)
         self.canvas.vertex_selected.connect(self.set_selected_vertex)
+        self.canvas.identify_requested.connect(self.identify_at)
         self.canvas.mouse_position.connect(lambda x, y: self.statusBar().showMessage(f"x={x:.1f}, y={y:.1f}"))
         self.layer_panel.visibility_changed.connect(self.canvas.set_layer_visible)
         self.layer_panel.opacity_changed.connect(self.set_layer_opacity)
@@ -255,6 +268,7 @@ class MainWindow(QMainWindow):
         self.redo_action.triggered.connect(self.redo)
         self.delete_action.triggered.connect(self.handle_delete_key)
         self.export_action.triggered.connect(self.export_as_tiff)
+        self.identify_action.triggered.connect(self._toggle_identify)
         self.class_panel.add_class_requested.connect(self.add_class)
         self.class_panel.delete_class_requested.connect(self.delete_class)
         self.class_panel.rename_class_requested.connect(self.rename_class)
@@ -290,6 +304,8 @@ class MainWindow(QMainWindow):
         self.redo_action.setText(self.tr_text("redo"))
         self.delete_action.setText(self.tr_text("delete"))
         self.export_action.setText(self.tr_text("export"))
+        self.identify_action.setText(self.tr_text("identify"))
+        self.identify_action.setToolTip(self.tr_text("identify_tooltip"))
         self.side_title.setText(self.tr_text("symbology_export"))
         self.opacity_label.setText(self.tr_text("label_opacity"))
         self.simplify_label.setText(self.tr_text("simplify_tolerance"))
@@ -352,15 +368,22 @@ class MainWindow(QMainWindow):
                 aux = self.auxiliary_layers[layer_id]
                 data = aux["data"].array
                 s = aux["settings"]
-                if data.shape[0] >= 2:
-                    lines = [f"{self.tr_text('rgb')}: {s['red']} / {s['green']} / {s['blue']}", f"{self.tr_text('stretch')}: {s['stretch']}"]
+                if s.get("display_mode", "rgb") == "rgb" and data.shape[0] >= 3:
+                    lines = [
+                        f"{self.tr_text('display_mode')}: RGB",
+                        f"{self.tr_text('rgb')}: {s['red']} / {s['green']} / {s['blue']}",
+                        f"{self.tr_text('stretch')}: {s['stretch']}",
+                    ]
                     colorbar = None
                 else:
+                    band = int(s.get("single_band", 1))
                     lines = [
+                        f"{self.tr_text('display_mode')}: {self.tr_text('single_band')}",
+                        f"{self.tr_text('band')}: {band}",
                         f"{self.tr_text('colormap')}: {s['colormap']}",
                         f"{self.tr_text('stretch')}: {s['stretch']}",
-                        f"{self.tr_text('min_value')}: {s.get('vmin') if s.get('vmin') is not None else float(np.nanmin(data[0])):.3g}",
-                        f"{self.tr_text('max_value')}: {s.get('vmax') if s.get('vmax') is not None else float(np.nanmax(data[0])):.3g}",
+                        f"{self.tr_text('min_value')}: {s.get('vmin') if s.get('vmin') is not None else float(np.nanmin(data[band - 1])):.3g}",
+                        f"{self.tr_text('max_value')}: {s.get('vmax') if s.get('vmax') is not None else float(np.nanmax(data[band - 1])):.3g}",
                     ]
                     colorbar = s["colormap"]
                 legend.append(
@@ -390,6 +413,8 @@ class MainWindow(QMainWindow):
         self.legend_panel.set_legend(legend, selected_layer_id=self.current_layer_id)
 
     def _set_mode(self, mode):
+        if hasattr(self, "identify_action"):
+            self.identify_action.setChecked(False)
         if mode == "delete_polygon":
             self.delete_selected_polygon()
             mode = "edit"
@@ -406,6 +431,16 @@ class MainWindow(QMainWindow):
             "edit": self.tr_text("edit_status"),
         }
         self.statusBar().showMessage(messages.get(mode, self.tr_text("select_status")))
+
+    def _toggle_identify(self, checked):
+        if checked:
+            self.identify_previous_mode = self.canvas.mode if self.canvas.mode != "identify" else "select"
+            for action in self.tool_actions.values():
+                action.setChecked(False)
+            self.canvas.set_mode("identify")
+            self.statusBar().showMessage(self.tr_text("identify_status"))
+            return
+        self._set_mode(self.identify_previous_mode or "select")
 
     def _update_edit_actions(self):
         edit_enabled = self.tool_actions.get("edit", QAction()).isChecked() or self.canvas.mode in {
@@ -714,9 +749,11 @@ class MainWindow(QMainWindow):
         self.layer_counter += 1
         bands = raster.array.shape[0]
         settings = {
+            "display_mode": "rgb" if bands >= 3 else "single",
             "red": 3 if bands >= 3 else 1,
             "green": 2 if bands >= 3 else 1,
             "blue": 1,
+            "single_band": 1,
             "stretch": "percentile",
             "gamma": 1.0,
             "colormap": "gray",
@@ -777,6 +814,7 @@ class MainWindow(QMainWindow):
                 zoom=values["zoom"],
                 token=values["token"],
                 url_template=url_template,
+                cache_dir=self._basemap_cache_dir(),
             )
         except OnlineBasemapError as exc:
             self._error(self._translate_basemap_error(str(exc)))
@@ -806,14 +844,28 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(self.tr_text("basemap_loaded", name=name))
 
+    def _basemap_cache_dir(self):
+        if self.base is None or not self.base.path:
+            return None
+        return Path(self.base.path).parent / "lcz_basemap_cache"
+
     def render_auxiliary_layer(self, layer_id):
         layer = self.auxiliary_layers[layer_id]
         data = layer["data"].array
         s = layer["settings"]
-        if data.shape[0] >= 2:
+        if s.get("display_mode", "rgb") == "rgb" and data.shape[0] >= 3:
             rgb = render_aux_rgb(data, s["red"], s["green"], s["blue"], s["stretch"], s["gamma"])
         else:
-            rgb = render_aux_single(data, s["colormap"], s["stretch"], s["gamma"], s["vmin"], s["vmax"], s["invert"])
+            rgb = render_aux_single(
+                data,
+                s["colormap"],
+                s["stretch"],
+                s["gamma"],
+                s["vmin"],
+                s["vmax"],
+                s["invert"],
+                band=s.get("single_band", 1),
+            )
         self.canvas.set_extra_layer(layer_id, rgb, opacity=s["opacity"])
 
     def render_reference_layer(self, layer_id):
@@ -876,23 +928,32 @@ class MainWindow(QMainWindow):
         settings = layer["settings"]
         form_widget = QWidget()
         form = QFormLayout(form_widget)
-        if data.shape[0] >= 2:
+        mode = QComboBox()
+        if data.shape[0] >= 3:
+            mode.addItems(["rgb", "single"])
+        else:
+            mode.addItems(["single"])
+        mode.setCurrentText(settings.get("display_mode", "rgb" if data.shape[0] >= 3 else "single"))
+        self._add_form_row(form, "display_mode", mode)
+        if data.shape[0] >= 3:
             red = QSpinBox(); red.setRange(1, data.shape[0]); red.setValue(settings["red"])
             green = QSpinBox(); green.setRange(1, data.shape[0]); green.setValue(settings["green"])
             blue = QSpinBox(); blue.setRange(1, data.shape[0]); blue.setValue(settings["blue"])
             self._add_form_row(form, "red_band", red)
             self._add_form_row(form, "green_band", green)
             self._add_form_row(form, "blue_band", blue)
-        else:
-            cmap = QComboBox(); cmap.addItems(["gray", "viridis", "plasma", "terrain", "jet", "hot", "cool"])
-            cmap.setCurrentText(settings["colormap"])
-            invert = QCheckBox(); invert.setChecked(settings["invert"])
-            vmin = QDoubleSpinBox(); vmin.setRange(-1e12, 1e12); vmin.setDecimals(3); vmin.setValue(float(np.nanmin(data[0])))
-            vmax = QDoubleSpinBox(); vmax.setRange(-1e12, 1e12); vmax.setDecimals(3); vmax.setValue(float(np.nanmax(data[0])))
-            self._add_form_row(form, "colormap", cmap)
-            self._add_form_row(form, "min_value", vmin)
-            self._add_form_row(form, "max_value", vmax)
-            self._add_form_row(form, "invert_colormap", invert)
+        single_band = QSpinBox(); single_band.setRange(1, data.shape[0]); single_band.setValue(settings.get("single_band", 1))
+        cmap = QComboBox(); cmap.addItems(["gray", "viridis", "plasma", "terrain", "jet", "hot", "cool"])
+        cmap.setCurrentText(settings["colormap"])
+        invert = QCheckBox(); invert.setChecked(settings["invert"])
+        current_band = max(1, min(int(settings.get("single_band", 1)), data.shape[0])) - 1
+        vmin = QDoubleSpinBox(); vmin.setRange(-1e12, 1e12); vmin.setDecimals(3); vmin.setValue(float(np.nanmin(data[current_band])))
+        vmax = QDoubleSpinBox(); vmax.setRange(-1e12, 1e12); vmax.setDecimals(3); vmax.setValue(float(np.nanmax(data[current_band])))
+        self._add_form_row(form, "single_band", single_band)
+        self._add_form_row(form, "colormap", cmap)
+        self._add_form_row(form, "min_value", vmin)
+        self._add_form_row(form, "max_value", vmax)
+        self._add_form_row(form, "invert_colormap", invert)
         stretch = QComboBox(); stretch.addItems(["none", "minmax", "percentile", "gamma"])
         stretch.setCurrentText(settings["stretch"])
         gamma = QDoubleSpinBox(); gamma.setRange(0.05, 5.0); gamma.setSingleStep(0.05); gamma.setValue(settings["gamma"])
@@ -904,15 +965,23 @@ class MainWindow(QMainWindow):
         form.addRow(apply_button)
         self.symbology_layout.addWidget(form_widget)
 
+        def update_minmax():
+            band_index = max(1, min(single_band.value(), data.shape[0])) - 1
+            vmin.setValue(float(np.nanmin(data[band_index])))
+            vmax.setValue(float(np.nanmax(data[band_index])))
+
+        single_band.valueChanged.connect(lambda _: update_minmax())
+
         def apply():
+            settings["display_mode"] = mode.currentText()
             settings["stretch"] = stretch.currentText()
             settings["gamma"] = gamma.value()
             settings["opacity"] = opacity.value()
-            if data.shape[0] >= 2:
+            if data.shape[0] >= 3:
                 settings["red"] = red.value(); settings["green"] = green.value(); settings["blue"] = blue.value()
-            else:
-                settings["colormap"] = cmap.currentText(); settings["invert"] = invert.isChecked()
-                settings["vmin"] = vmin.value(); settings["vmax"] = vmax.value()
+            settings["single_band"] = single_band.value()
+            settings["colormap"] = cmap.currentText(); settings["invert"] = invert.isChecked()
+            settings["vmin"] = vmin.value(); settings["vmax"] = vmax.value()
             self.render_auxiliary_layer(layer_id)
             self.refresh_legend()
 
@@ -1127,6 +1196,59 @@ class MainWindow(QMainWindow):
 
     def set_selected_vertex(self, index):
         self.selected_vertex_index = index if index >= 0 else None
+
+    def identify_at(self, x, y):
+        layer_id = self.current_layer_id
+        if not layer_id:
+            self.identify_value_label.setText(self.tr_text("identify_no_layer"))
+            return
+        px = int(round(x))
+        py = int(round(y))
+        if self.base is None or py < 0 or px < 0 or py >= self.base.array.shape[0] or px >= self.base.array.shape[1]:
+            self.identify_value_label.setText(self.tr_text("identify_outside"))
+            return
+        try:
+            text = self._identify_layer_value(layer_id, px, py)
+        except Exception as exc:
+            text = str(exc)
+        self.identify_value_label.setText(text)
+
+    def _identify_layer_value(self, layer_id, px, py):
+        if layer_id == "Base Image" and self.base is not None:
+            values = self.base.array[py, px, :3]
+            return self._format_identify(layer_id, px, py, values)
+        if layer_id == "Label" and self.label is not None:
+            return self._format_identify(layer_id, px, py, [int(self.label[py, px])])
+        if layer_id in self.reference_layers:
+            layer = self.reference_layers[layer_id]
+            return self._format_identify(layer["name"], px, py, [int(layer["data"].array[py, px])])
+        if layer_id in self.online_basemap_layers:
+            layer = self.online_basemap_layers[layer_id]
+            return self._format_identify(layer["name"], px, py, layer["array"][py, px, :3])
+        if layer_id in self.auxiliary_layers:
+            layer = self.auxiliary_layers[layer_id]
+            data = layer["data"].array
+            settings = layer["settings"]
+            if settings.get("display_mode", "rgb") == "rgb" and data.shape[0] >= 3:
+                bands = [settings["red"], settings["green"], settings["blue"]]
+                values = [data[int(b) - 1, py, px] for b in bands]
+                return self._format_identify(layer["name"], px, py, values, prefix=f"RGB {bands}")
+            band = int(settings.get("single_band", 1))
+            return self._format_identify(layer["name"], px, py, [data[band - 1, py, px]], prefix=f"Band {band}")
+        return self.tr_text("identify_no_layer")
+
+    def _format_identify(self, layer_name, px, py, values, prefix=""):
+        clean_values = []
+        for value in values:
+            if isinstance(value, np.generic):
+                value = value.item()
+            if isinstance(value, float):
+                clean_values.append(f"{value:.4g}")
+            else:
+                clean_values.append(str(value))
+        value_text = ", ".join(clean_values)
+        prefix_text = f"{prefix}: " if prefix else ""
+        return f"{layer_name}  x={px}, y={py}  {prefix_text}{value_text}"
 
     def delete_selected_polygon(self):
         if self.selected_polygon is None:

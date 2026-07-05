@@ -86,8 +86,9 @@ def apply_colormap(gray, cmap="gray", invert=False):
     return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
 
 
-def render_aux_single(data, cmap="gray", stretch="percentile", gamma=1.0, vmin=None, vmax=None, invert=False):
-    gray = stretch_band(data[0], mode=stretch, gamma=gamma, vmin=vmin, vmax=vmax)
+def render_aux_single(data, cmap="gray", stretch="percentile", gamma=1.0, vmin=None, vmax=None, invert=False, band=1):
+    index = max(1, min(int(band), data.shape[0])) - 1
+    gray = stretch_band(data[index], mode=stretch, gamma=gamma, vmin=vmin, vmax=vmax)
     return apply_colormap(gray, cmap=cmap, invert=invert)
 
 

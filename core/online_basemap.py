@@ -2,6 +2,7 @@ import math
 import tempfile
 import urllib.parse
 import urllib.request
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,7 +150,17 @@ def _image_bounds_to_web_mercator(raster_data):
         raise OnlineBasemapError(f"Could not transform base image bounds to Web Mercator: {exc}") from exc
 
 
-def render_online_basemap(raster_data, provider_key, zoom=17, token="", url_template=None):
+def _render_cache_path(cache_dir, provider_key, z, crop_box, width, height):
+    if not cache_dir:
+        return None
+    root = Path(cache_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    payload = f"{provider_key}|{z}|{crop_box}|{width}|{height}".encode("utf-8")
+    digest = hashlib.sha1(payload).hexdigest()[:20]
+    return root / f"{provider_key}_z{z}_{digest}.png"
+
+
+def render_online_basemap(raster_data, provider_key, zoom=17, token="", url_template=None, cache_dir=None):
     provider = PROVIDERS.get(provider_key)
     if provider is None:
         raise OnlineBasemapError(f"Unknown basemap provider: {provider_key}")
@@ -182,6 +193,16 @@ def render_online_basemap(raster_data, provider_key, zoom=17, token="", url_temp
     if cols * rows > 900:
         raise OnlineBasemapError("The requested basemap area is too large at this zoom level. Please use a lower zoom.")
 
+    crop_box = (
+        int(max(0, left_px - tile_x0 * TILE_SIZE)),
+        int(max(0, top_px - tile_y0 * TILE_SIZE)),
+        int(min(cols * TILE_SIZE, right_px - tile_x0 * TILE_SIZE)),
+        int(min(rows * TILE_SIZE, bottom_px - tile_y0 * TILE_SIZE)),
+    )
+    rendered_cache = _render_cache_path(cache_dir, provider_key, z, crop_box, width, height)
+    if rendered_cache is not None and rendered_cache.exists() and rendered_cache.stat().st_size > 0:
+        return np.array(Image.open(rendered_cache).convert("RGB"), dtype=np.uint8), 0
+
     mosaic = Image.new("RGB", (cols * TILE_SIZE, rows * TILE_SIZE), (245, 245, 245))
     failed = 0
     for tx in range(tile_x0, tile_x1 + 1):
@@ -195,14 +216,10 @@ def render_online_basemap(raster_data, provider_key, zoom=17, token="", url_temp
     if failed == cols * rows:
         raise OnlineBasemapError("All online basemap tiles failed to load. Check network access, token, or provider availability.")
 
-    crop_box = (
-        int(max(0, left_px - tile_x0 * TILE_SIZE)),
-        int(max(0, top_px - tile_y0 * TILE_SIZE)),
-        int(min(cols * TILE_SIZE, right_px - tile_x0 * TILE_SIZE)),
-        int(min(rows * TILE_SIZE, bottom_px - tile_y0 * TILE_SIZE)),
-    )
     cropped = mosaic.crop(crop_box)
     if cropped.width <= 0 or cropped.height <= 0:
         raise OnlineBasemapError("The online basemap crop is empty.")
     resampled = cropped.resize((width, height), Image.BILINEAR)
+    if rendered_cache is not None:
+        resampled.save(rendered_cache)
     return np.array(resampled, dtype=np.uint8), failed

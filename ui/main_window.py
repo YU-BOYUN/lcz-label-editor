@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from shapely.geometry import Polygon, box
+from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from __version__ import __version__
@@ -530,16 +530,6 @@ class MainWindow(QMainWindow):
         original_id = int(target.polygon_id)
         old_geometry = target.geometry
         old_count = vertex_count(target.geometry)
-        old_neighbor_ids = {
-            int(poly.polygon_id)
-            for poly in self.polygons
-            if poly.polygon_id != original_id
-            and poly.geometry is not None
-            and (
-                poly.geometry.boundary.intersection(old_geometry.boundary).length > 0
-                or poly.geometry.distance(old_geometry) <= 0.25
-            )
-        }
         cleaned = self._clean_edit_geometry(new_geometry)
         parts = self._split_geometry_parts(cleaned, min_area=1.0)
         if not parts:
@@ -574,19 +564,15 @@ class MainWindow(QMainWindow):
 
         removed_area = old_geometry.difference(target.geometry)
         for removed_part in self._split_geometry_parts(removed_area, min_area=1.0):
-            self._assign_area_to_neighbor_pixels(removed_part, updated, old_neighbor_ids, exclude_id=original_id)
+            self._assign_area_to_neighbors(removed_part, updated, exclude_id=original_id)
 
         for part in parts[1:]:
             updated.append(LabelPolygon(self._new_polygon_id(), original_class, part))
         self.polygons = updated
         self.selected_polygon = target
         self.selected_vertex_index = None
-        self._repair_polygon_coverage(
-            priority_id=original_id,
-            min_area=0.5,
-            repair_area=local_area,
-            gap_receiver_ids=old_neighbor_ids,
-        )
+        self._repair_polygon_coverage(priority_id=original_id, min_area=0.5, repair_area=local_area)
+        self._validate_local_coverage(local_area)
         target = next((p for p in self.polygons if p.polygon_id == original_id), None)
         if target is None:
             raise ValueError(f"Edited polygon id {original_id} disappeared during topology repair.")
@@ -595,106 +581,77 @@ class MainWindow(QMainWindow):
         self.validate_polygon_store(require_graphics=False)
         return target
 
-    def _best_receiver_for_part(self, geometry, polygons, exclude_id=None, allowed_ids=None):
-        allowed_ids = set(int(v) for v in allowed_ids) if allowed_ids is not None else None
+    def _best_receiver_for_part(self, geometry, polygons, exclude_id=None):
         best = None
-        best_score = -1.0
+        best_score = None
         for poly in polygons:
             if exclude_id is not None and poly.polygon_id == exclude_id:
-                continue
-            if allowed_ids is not None and int(poly.polygon_id) not in allowed_ids:
                 continue
             if poly.geometry is None or poly.geometry.is_empty:
                 continue
             shared = geometry.boundary.intersection(poly.geometry.boundary).length
-            if shared <= 0 and geometry.intersects(poly.geometry):
-                shared = geometry.intersection(poly.geometry).area
-            if shared > best_score:
+            overlap = geometry.intersection(poly.geometry).area if geometry.intersects(poly.geometry) else 0.0
+            distance = geometry.distance(poly.geometry)
+            score = (shared, overlap, -distance, poly.geometry.area)
+            if best_score is None or score > best_score:
                 best = poly
-                best_score = shared
-        if best is not None:
-            return best
+                best_score = score
+        return best
+
+    def _assign_area_to_neighbors(self, geometry, polygons, exclude_id=None, min_area=0.5):
+        if geometry is None or geometry.is_empty:
+            return False
+        search_area = geometry.buffer(2.0)
         candidates = [
             p for p in polygons
-            if p.polygon_id != exclude_id
-            and (allowed_ids is None or int(p.polygon_id) in allowed_ids)
+            if (exclude_id is None or p.polygon_id != exclude_id)
             and p.geometry is not None
             and not p.geometry.is_empty
+            and p.geometry.intersects(search_area)
         ]
-        return min(candidates, key=lambda p: geometry.distance(p.geometry)) if candidates else None
-
-    def _assign_area_to_neighbor_pixels(self, geometry, polygons, allowed_ids, exclude_id=None):
-        allowed_ids = set(int(v) for v in allowed_ids) if allowed_ids is not None else set()
-        allowed = [
-            p for p in polygons
-            if (not allowed_ids or int(p.polygon_id) in allowed_ids)
-            and (exclude_id is None or p.polygon_id != exclude_id)
-            and p.geometry is not None
-            and not p.geometry.is_empty
-        ]
-        if not allowed:
-            near_area = geometry.buffer(2.0)
-            allowed = [
-                p for p in polygons
-                if (exclude_id is None or p.polygon_id != exclude_id)
-                and p.geometry is not None
-                and not p.geometry.is_empty
-                and p.geometry.intersects(near_area)
-            ]
-        if not allowed:
-            allowed = [
-                p for p in polygons
-                if (exclude_id is None or p.polygon_id != exclude_id)
-                and p.geometry is not None
-                and not p.geometry.is_empty
-            ]
-        if not allowed:
-            allowed = [
-                p for p in polygons
-                if p.geometry is not None
-                and not p.geometry.is_empty
-            ]
-        if not allowed:
-            return False
-        minx, miny, maxx, maxy = geometry.bounds
-        x0 = max(0, int(np.floor(minx)))
-        y0 = max(0, int(np.floor(miny)))
-        x1 = min(self.label.shape[1], int(np.ceil(maxx)))
-        y1 = min(self.label.shape[0], int(np.ceil(maxy)))
-        grouped = {int(p.polygon_id): [] for p in allowed}
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                pixel = box(x, y, x + 1, y + 1)
-                clipped = pixel.intersection(geometry)
-                if clipped.is_empty or clipped.area <= 0:
-                    continue
-                receiver = min(allowed, key=lambda p: clipped.centroid.distance(p.geometry))
-                grouped[int(receiver.polygon_id)].append(clipped)
-        assigned_area = 0.0
-        for poly in allowed:
-            parts = grouped.get(int(poly.polygon_id), [])
-            if not parts:
-                continue
-            patch = unary_union(parts)
-            assigned_area += patch.area
-            poly.geometry = self._clean_edit_geometry(unary_union([poly.geometry, patch]))
-        if assigned_area <= 0:
-            receiver = self._best_receiver_for_part(
-                geometry,
-                polygons,
-                exclude_id=exclude_id,
-                allowed_ids=allowed_ids if allowed_ids else None,
-            )
-            if receiver is None:
-                receiver = self._best_receiver_for_part(geometry, polygons, exclude_id=exclude_id)
+        if not candidates:
+            receiver = self._best_receiver_for_part(geometry, polygons, exclude_id=exclude_id)
             if receiver is None:
                 receiver = self._best_receiver_for_part(geometry, polygons)
             if receiver is None:
                 return False
             receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, geometry]))
-        return True
+            return True
 
-    def _repair_polygon_coverage(self, priority_id=None, min_area=0.5, repair_area=None, gap_receiver_ids=None):
+        candidates.sort(
+            key=lambda p: (
+                geometry.boundary.intersection(p.geometry.boundary).length,
+                -geometry.distance(p.geometry),
+            ),
+            reverse=True,
+        )
+        remaining = geometry
+        assigned = False
+        for receiver in candidates:
+            if remaining.is_empty:
+                break
+            claim = remaining.intersection(receiver.geometry.buffer(0.75))
+            claim_parts = self._split_geometry_parts(claim, min_area=min_area)
+            if not claim_parts:
+                continue
+            patch = unary_union(claim_parts)
+            receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, patch]))
+            remaining = remaining.difference(patch)
+            assigned = True
+
+        for part in self._split_geometry_parts(remaining, min_area=min_area):
+            receiver = self._best_receiver_for_part(part, candidates, exclude_id=None)
+            if receiver is None:
+                receiver = self._best_receiver_for_part(part, polygons, exclude_id=exclude_id)
+            if receiver is None:
+                receiver = self._best_receiver_for_part(part, polygons)
+            if receiver is None:
+                continue
+            receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, part]))
+            assigned = True
+        return assigned
+
+    def _repair_polygon_coverage(self, priority_id=None, min_area=0.5, repair_area=None):
         if self.label is None or not self.polygons:
             return
         extent = label_extent_polygon(self.label.shape[1], self.label.shape[0])
@@ -747,24 +704,27 @@ class MainWindow(QMainWindow):
             raise ValueError("Polygon coverage became empty.")
         gaps = repair_extent.difference(union)
         for gap in self._split_geometry_parts(gaps, min_area=min_area):
-            if gap_receiver_ids is not None:
-                assigned = self._assign_area_to_neighbor_pixels(
-                    gap, self.polygons, gap_receiver_ids, exclude_id=priority_id
-                )
-                if assigned:
-                    continue
-                receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=priority_id)
-            else:
-                receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=priority_id)
-            if receiver is None:
-                receiver = self._best_receiver_for_part(gap, self.polygons)
-            if receiver is None:
-                continue
-            try:
-                receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, gap]))
-            except ValueError:
-                continue
+            self._assign_area_to_neighbors(gap, self.polygons, exclude_id=priority_id, min_area=min_area)
         self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
+
+    def _validate_local_coverage(self, repair_area, tolerance=0.25):
+        if self.label is None or repair_area is None or repair_area.is_empty:
+            return
+        extent = label_extent_polygon(self.label.shape[1], self.label.shape[0])
+        repair_extent = repair_area.intersection(extent)
+        if repair_extent.is_empty:
+            return
+        local_geoms = [
+            p.geometry.intersection(repair_extent)
+            for p in self.polygons
+            if p.geometry is not None and not p.geometry.is_empty and p.geometry.intersects(repair_extent)
+        ]
+        if not local_geoms:
+            raise ValueError(self.tr_text("topology_error"))
+        covered = unary_union(local_geoms)
+        gap_area = repair_extent.difference(covered).area
+        if gap_area > tolerance:
+            raise ValueError(self.tr_text("topology_error"))
 
     def add_polygon_to_store(self, points, class_id):
         new_geometry = self._clean_edit_geometry(Polygon(points))

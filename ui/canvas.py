@@ -375,7 +375,14 @@ class MapCanvas(QGraphicsView):
                 self._start_drag("edge", idx, x, y)
                 return
         if event.button() == Qt.LeftButton and self.mode == "add_vertex":
-            self.add_vertex_requested.emit(x, y)
+            idx = self._nearest_edge(x, y)
+            if idx is not None and self.selected_coords:
+                self.selected_coords.insert(idx + 1, (x, y))
+                self.selected_vertex = idx + 1
+                self.vertex_selected.emit(self.selected_vertex)
+                self._refresh_selected_path()
+                self._refresh_vertex_markers()
+                self._start_drag("vertex", self.selected_vertex, x, y)
             return
         if event.button() == Qt.LeftButton and self.mode == "delete_vertex":
             idx = self._nearest_vertex(x, y)

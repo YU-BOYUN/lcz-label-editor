@@ -207,7 +207,6 @@ class MainWindow(QMainWindow):
         for key, mode in [
             ("select", "select"),
             ("draw_polygon", "draw"),
-            ("edit", "edit"),
             ("move_vertex", "move_vertex"),
             ("move_edge", "move_edge"),
             ("add_vertex", "add_vertex"),
@@ -417,7 +416,7 @@ class MainWindow(QMainWindow):
             self.identify_action.setChecked(False)
         if mode == "delete_polygon":
             self.delete_selected_polygon()
-            mode = "edit"
+            mode = "select"
         for key, action in self.tool_actions.items():
             action.setChecked(key == mode)
         self.canvas.set_mode(mode)
@@ -428,7 +427,6 @@ class MainWindow(QMainWindow):
             "move_edge": self.tr_text("move_edge_status"),
             "add_vertex": self.tr_text("add_vertex_status"),
             "delete_vertex": self.tr_text("delete_vertex_status"),
-            "edit": self.tr_text("edit_status"),
         }
         self.statusBar().showMessage(messages.get(mode, self.tr_text("select_status")))
 
@@ -443,12 +441,7 @@ class MainWindow(QMainWindow):
         self._set_mode(self.identify_previous_mode or "select")
 
     def _update_edit_actions(self):
-        edit_enabled = self.tool_actions.get("edit", QAction()).isChecked() or self.canvas.mode in {
-            "move_vertex",
-            "move_edge",
-            "add_vertex",
-            "delete_vertex",
-        }
+        edit_enabled = self.selected_polygon is not None
         for key in ["move_vertex", "move_edge", "add_vertex", "delete_vertex"]:
             self.tool_actions[key].setEnabled(edit_enabled)
         self.undo_action.setEnabled(bool(self.undo_stack))
@@ -1176,6 +1169,7 @@ class MainWindow(QMainWindow):
         self.selected_polygon = polygon
         self.canvas.set_selected_geometry(polygon.geometry if polygon else None)
         self.selected_vertex_index = None
+        self._update_edit_actions()
         if polygon:
             self.statusBar().showMessage(
                 self.tr_text(

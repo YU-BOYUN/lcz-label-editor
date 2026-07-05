@@ -667,11 +667,25 @@ class MainWindow(QMainWindow):
         self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
 
     def add_polygon_to_store(self, points, class_id):
+        class_id = int(class_id)
         new_geometry = self._clean_edit_geometry(Polygon(points))
-        new_id = self._new_polygon_id()
+        merged_ids = []
+        changed = True
+        while changed:
+            changed = False
+            for poly in self.polygons:
+                if poly.polygon_id in merged_ids or int(poly.class_id) != class_id:
+                    continue
+                if poly.geometry is not None and not poly.geometry.is_empty and poly.geometry.intersects(new_geometry):
+                    new_geometry = self._clean_edit_geometry(unary_union([new_geometry, poly.geometry]))
+                    merged_ids.append(poly.polygon_id)
+                    changed = True
+        new_id = int(merged_ids[0]) if merged_ids else self._new_polygon_id()
         local_area = new_geometry.buffer(2.0)
         updated = []
         for poly in self.polygons:
+            if poly.polygon_id in merged_ids:
+                continue
             if not poly.geometry.intersects(local_area):
                 updated.append(poly)
                 continue
@@ -685,7 +699,7 @@ class MainWindow(QMainWindow):
                     updated.append(poly)
                 else:
                     updated.append(LabelPolygon(self._new_polygon_id(), poly.class_id, self._clean_edit_geometry(part)))
-        new_poly = LabelPolygon(new_id, int(class_id), new_geometry)
+        new_poly = LabelPolygon(new_id, class_id, new_geometry)
         updated.append(new_poly)
         self.polygons = updated
         self.selected_polygon = new_poly

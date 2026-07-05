@@ -2,8 +2,12 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from shapely.geometry import box
+from shapely.ops import unary_union
 
 from core.edit_tools import clean_small_polygons, split_reasonable_parts
+from core.geometry_clean import polygonal_parts
+from core.topology import make_valid
 
 
 def validate_label_array(label):
@@ -22,6 +26,8 @@ def prepare_polygons_for_export(polygons, label=None, min_area=2.0):
         return []
     cleaned = split_reasonable_parts(polygons, label=label, min_area=min_area)
     cleaned = clean_small_polygons(cleaned, label=label, min_area=min_area)
+    if label is not None:
+        cleaned = fill_export_gaps_with_neighbors(cleaned, label.shape, min_area=min_area)
     for poly in cleaned:
         if poly.geometry.is_empty:
             raise ValueError("Export contains empty geometry.")
@@ -30,6 +36,46 @@ def prepare_polygons_for_export(polygons, label=None, min_area=2.0):
         if poly.class_id < 0 or poly.class_id > 255:
             raise ValueError("Export classes must be in 0-255.")
     return cleaned
+
+
+def _best_neighbor_for_gap(gap, polygons):
+    adjacent = []
+    nearest = None
+    nearest_distance = None
+    for poly in polygons:
+        if poly.geometry is None or poly.geometry.is_empty:
+            continue
+        shared = gap.boundary.intersection(poly.geometry.boundary).length
+        distance = gap.distance(poly.geometry)
+        if shared <= 1e-6 and distance <= 0.5:
+            shared = gap.boundary.intersection(poly.geometry.buffer(0.5)).length
+        if shared > 1e-6:
+            adjacent.append((-shared, distance, int(poly.polygon_id), poly))
+        if nearest_distance is None or distance < nearest_distance:
+            nearest = poly
+            nearest_distance = distance
+    if adjacent:
+        adjacent.sort(key=lambda item: (item[0], item[1], item[2]))
+        return adjacent[0][3]
+    return nearest
+
+
+def fill_export_gaps_with_neighbors(polygons, shape, min_area=2.0):
+    if not polygons:
+        return polygons
+    height, width = shape
+    extent = box(0, 0, width, height)
+    geoms = [p.geometry for p in polygons if p.geometry is not None and not p.geometry.is_empty]
+    if not geoms:
+        return polygons
+    union = unary_union(geoms)
+    gaps = extent.difference(union)
+    for gap in polygonal_parts(gaps, min_area=0.0):
+        receiver = _best_neighbor_for_gap(gap, polygons)
+        if receiver is None:
+            continue
+        receiver.geometry = make_valid(unary_union([receiver.geometry, gap]))
+    return clean_small_polygons(polygons, label=None, min_area=min_area)
 
 
 def export_png(label, path):

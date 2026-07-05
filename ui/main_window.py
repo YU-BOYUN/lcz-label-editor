@@ -27,7 +27,7 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from __version__ import __version__
-from core.geometry_clean import clean_geometry
+from core.geometry_clean import clean_geometry, polygonal_parts
 from core.edit_tools import (
     find_polygon_at,
 )
@@ -499,13 +499,7 @@ class MainWindow(QMainWindow):
         return polygon_id
 
     def _split_geometry_parts(self, geometry, min_area=1.0):
-        if geometry is None or geometry.is_empty:
-            return []
-        if geometry.geom_type == "Polygon":
-            return [geometry] if geometry.area >= min_area else []
-        if geometry.geom_type == "MultiPolygon":
-            return [part for part in geometry.geoms if part.area >= min_area]
-        return []
+        return polygonal_parts(geometry, min_area=min_area)
 
     def _clean_edit_geometry(self, geometry):
         cleaned = clean_geometry(
@@ -527,7 +521,7 @@ class MainWindow(QMainWindow):
         original_class = int(target.class_id)
         original_id = int(target.polygon_id)
         old_geometry = target.geometry
-        old_count = max(0, len(target.geometry.exterior.coords) - 1)
+        old_count = vertex_count(target.geometry)
         cleaned = self._clean_edit_geometry(new_geometry)
         parts = self._split_geometry_parts(cleaned, min_area=1.0)
         if not parts:
@@ -566,7 +560,8 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = target
         self.selected_vertex_index = None
-        self._repair_polygon_coverage(priority_id=original_id, min_area=0.5)
+        local_area = unary_union([old_geometry, target.geometry]).buffer(2.0)
+        self._repair_polygon_coverage(priority_id=original_id, min_area=0.5, repair_area=local_area)
         target = next((p for p in self.polygons if p.polygon_id == original_id), None)
         if target is None:
             raise ValueError(f"Edited polygon id {original_id} disappeared during topology repair.")
@@ -594,13 +589,19 @@ class MainWindow(QMainWindow):
         candidates = [p for p in polygons if p.polygon_id != exclude_id and p.geometry is not None and not p.geometry.is_empty]
         return min(candidates, key=lambda p: geometry.distance(p.geometry)) if candidates else None
 
-    def _repair_polygon_coverage(self, priority_id=None, min_area=0.5):
+    def _repair_polygon_coverage(self, priority_id=None, min_area=0.5, repair_area=None):
         if self.label is None or not self.polygons:
             return
         extent = label_extent_polygon(self.label.shape[1], self.label.shape[0])
+        repair_extent = extent if repair_area is None else repair_area.intersection(extent)
+        if repair_extent.is_empty:
+            return
         selected_id = self.selected_polygon.polygon_id if self.selected_polygon else priority_id
+        untouched = [p for p in self.polygons if priority_id is not None and not p.geometry.intersects(repair_extent) and p.polygon_id != priority_id]
+        untouched_ids = {p.polygon_id for p in untouched}
+        candidates = [p for p in self.polygons if p.polygon_id not in untouched_ids]
         clipped = []
-        for poly in self.polygons:
+        for poly in candidates:
             if poly.class_id is None:
                 raise ValueError(f"Polygon {poly.polygon_id} has no class_id.")
             geom = poly.geometry.intersection(extent)
@@ -634,12 +635,12 @@ class MainWindow(QMainWindow):
             valid_geoms = [p.geometry for p in non_overlapping if p.geometry is not None and not p.geometry.is_empty]
             covered = unary_union(valid_geoms) if valid_geoms else None
 
-        self.polygons = non_overlapping
+        self.polygons = untouched + non_overlapping
         geoms = [p.geometry for p in self.polygons if p.geometry is not None and not p.geometry.is_empty]
         union = unary_union(geoms) if geoms else None
         if union is None or union.is_empty:
             raise ValueError("Polygon coverage became empty.")
-        gaps = extent.difference(union)
+        gaps = repair_extent.difference(union)
         for gap in self._split_geometry_parts(gaps, min_area=min_area):
             receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=None)
             if receiver is None:
@@ -667,7 +668,7 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = new_poly
         self.selected_vertex_index = None
-        self._repair_polygon_coverage(priority_id=new_id, min_area=0.5)
+        self._repair_polygon_coverage(priority_id=new_id, min_area=0.5, repair_area=new_geometry.buffer(2.0))
         self.selected_polygon = next((p for p in self.polygons if p.polygon_id == new_id), None)
         self.validate_polygon_store(require_graphics=False)
         return self.selected_polygon
@@ -1333,7 +1334,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("This polygon has no mergeable neighbor.")
             neighbor.geometry = self._clean_edit_geometry(unary_union([neighbor.geometry, target.geometry]))
             self.polygons = [p for p in self.polygons if p.polygon_id != target.polygon_id]
-            self._repair_polygon_coverage(priority_id=neighbor.polygon_id, min_area=0.5)
+            self._repair_polygon_coverage(priority_id=neighbor.polygon_id, min_area=0.5, repair_area=target.geometry.buffer(2.0))
         except Exception as exc:
             self.undo()
             self._error(str(exc))

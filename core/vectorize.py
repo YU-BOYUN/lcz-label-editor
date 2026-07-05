@@ -5,7 +5,7 @@ import numpy as np
 from shapely.geometry import shape
 from shapely.ops import unary_union
 
-from core.geometry_clean import clean_geometry, vertex_count
+from core.geometry_clean import clean_geometry, polygonal_parts, vertex_count
 
 
 @dataclass
@@ -35,11 +35,8 @@ def vectorize_label(label, transform=None, simplify_tolerance=0.75, max_vertices
             max_vertices=max_vertices,
             eps=0.5,
         )
-        if geometry.geom_type == "MultiPolygon":
-            for part in geometry.geoms:
-                polygons.append(LabelPolygon(next(ids), int(value), part))
-        else:
-            polygons.append(LabelPolygon(next(ids), int(value), geometry))
+        for part in polygonal_parts(geometry):
+            polygons.append(LabelPolygon(next(ids), int(value), part))
     return polygons
 
 

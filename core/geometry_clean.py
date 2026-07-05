@@ -1,6 +1,6 @@
 from math import hypot
 
-from shapely.geometry import Polygon
+from shapely.geometry import MultiPolygon, Polygon
 
 
 def _point_line_distance(point, start, end):
@@ -52,13 +52,35 @@ def _remove_collinear(coords, distance_eps):
 def vertex_count(geometry):
     if geometry.is_empty:
         return 0
-    geoms = geometry.geoms if geometry.geom_type == "MultiPolygon" else [geometry]
+    geoms = polygonal_parts(geometry)
     total = 0
     for geom in geoms:
         total += max(0, len(geom.exterior.coords) - 1)
         for interior in geom.interiors:
             total += max(0, len(interior.coords) - 1)
     return total
+
+
+def polygonal_parts(geometry, min_area=0.0):
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "Polygon":
+        return [geometry] if geometry.area >= min_area else []
+    if geometry.geom_type == "MultiPolygon":
+        return [part for part in geometry.geoms if part.area >= min_area]
+    if hasattr(geometry, "geoms"):
+        parts = []
+        for part in geometry.geoms:
+            parts.extend(polygonal_parts(part, min_area=min_area))
+        return parts
+    return []
+
+
+def polygonal_geometry(geometry, min_area=0.0):
+    parts = polygonal_parts(geometry, min_area=min_area)
+    if not parts:
+        return geometry
+    return parts[0] if len(parts) == 1 else MultiPolygon(parts)
 
 
 def make_valid_geometry(geometry):
@@ -79,6 +101,7 @@ def clean_vertices(geometry, eps=0.5, collinear_eps=0.45):
     geometry = make_valid_geometry(geometry)
     if geometry.is_empty:
         return geometry
+    geometry = polygonal_geometry(geometry)
     if geometry.geom_type == "MultiPolygon":
         parts = [clean_vertices(part, eps=eps, collinear_eps=collinear_eps) for part in geometry.geoms]
         parts = [part for part in parts if not part.is_empty and part.area > 0]

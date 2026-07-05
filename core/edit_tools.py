@@ -4,6 +4,7 @@ from shapely.ops import unary_union
 
 from core.topology import largest_touching_neighbor, make_valid
 from core.vectorize import LabelPolygon, vectorize_label
+from core.geometry_clean import polygonal_parts
 
 
 class EditError(ValueError):
@@ -111,22 +112,16 @@ def split_reasonable_parts(polygons, label=None, min_area=2.0):
     next_id = max([p.polygon_id for p in polygons], default=0) + 1
     for poly in polygons:
         geom = make_valid(poly.geometry)
-        if geom.is_empty:
+        parts = polygonal_parts(geom, min_area=min_area)
+        if not parts:
             continue
-        if geom.geom_type == "Polygon":
-            poly.geometry = geom
-            result.append(poly)
-        elif geom.geom_type == "MultiPolygon":
-            parts = [part for part in geom.geoms if part.area >= min_area]
-            if not parts:
-                continue
-            largest = max(parts, key=lambda g: g.area)
-            poly.geometry = largest
-            result.append(poly)
-            for part in parts:
-                if not part.equals(largest):
-                    result.append(LabelPolygon(next_id, poly.class_id, part))
-                    next_id += 1
+        largest = max(parts, key=lambda g: g.area)
+        poly.geometry = largest
+        result.append(poly)
+        for part in parts:
+            if not part.equals(largest):
+                result.append(LabelPolygon(next_id, poly.class_id, part))
+                next_id += 1
     return clean_small_polygons(result, label=label, min_area=min_area)
 
 

@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
 )
 
 from core.renderer import array_to_qimage
+from core.geometry_clean import polygonal_parts
 
 
 class MapCanvas(QGraphicsView):
@@ -45,7 +46,7 @@ class MapCanvas(QGraphicsView):
 
         red = QColor(230, 35, 35)
         self.selected_item = QGraphicsPathItem()
-        self.selected_item.setPen(QPen(red, 2, Qt.DashLine))
+        self.selected_item.setPen(QPen(red, 1.25, Qt.DashLine))
         self.selected_item.setBrush(QBrush(Qt.NoBrush))
         self.scene.addItem(self.selected_item)
 
@@ -118,11 +119,12 @@ class MapCanvas(QGraphicsView):
             path = QPainterPath()
             self._append_geometry(path, poly.geometry)
             color = class_colors.get(int(poly.class_id), (180, 180, 180))
+            fill = QColor(color[0], color[1], color[2], int(alpha))
             item.setPath(path)
             item.setData(0, int(poly.polygon_id))
             item.setData(1, int(poly.class_id))
-            item.setPen(QPen(Qt.NoPen))
-            item.setBrush(QBrush(QColor(color[0], color[1], color[2], int(alpha))))
+            item.setPen(QPen(fill, 0))
+            item.setBrush(QBrush(fill))
             item.setVisible(True)
         for polygon_id in existing - incoming:
             item = self.polygon_items.pop(polygon_id)
@@ -144,11 +146,12 @@ class MapCanvas(QGraphicsView):
         path = QPainterPath()
         self._append_geometry(path, polygon.geometry)
         color = class_colors.get(int(polygon.class_id), (180, 180, 180))
+        fill = QColor(color[0], color[1], color[2], int(alpha))
         item.setPath(path)
         item.setData(0, int(polygon.polygon_id))
         item.setData(1, int(polygon.class_id))
-        item.setPen(QPen(Qt.NoPen))
-        item.setBrush(QBrush(QColor(color[0], color[1], color[2], int(alpha))))
+        item.setPen(QPen(fill, 0))
+        item.setBrush(QBrush(fill))
         item.setVisible(True)
 
     def set_layer_visible(self, layer_id, visible):
@@ -243,8 +246,7 @@ class MapCanvas(QGraphicsView):
             self.scene.removeItem(item)
 
     def _append_geometry(self, path, geometry):
-        geoms = geometry.geoms if geometry.geom_type == "MultiPolygon" else [geometry]
-        for geom in geoms:
+        for geom in polygonal_parts(geometry):
             self._append_coords(path, list(geom.exterior.coords), closed=True)
 
     def _append_coords(self, path, coords, closed=False):

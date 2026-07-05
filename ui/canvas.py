@@ -171,8 +171,9 @@ class MapCanvas(QGraphicsView):
             self.extra_layer_items[layer_id].setOpacity(opacity)
 
     def set_layer_order(self, order):
+        count = len(order)
         for z, layer_id in enumerate(order):
-            value = 2 + z * 2
+            value = 2 + (count - z - 1) * 2
             if layer_id == "Base Image":
                 self.base_item.setZValue(value)
             elif layer_id == "Label":

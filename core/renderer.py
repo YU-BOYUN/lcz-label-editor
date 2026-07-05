@@ -39,19 +39,21 @@ def label_to_rgba(label, class_colors=None, alpha=130):
 
 def stretch_band(band, mode="percentile", gamma=1.0, vmin=None, vmax=None):
     band = band.astype(np.float32)
-    if vmin is not None and vmax is not None and vmax > vmin:
+    mode = str(mode or "percentile").lower()
+    if mode == "manual" and vmin is not None and vmax is not None and vmax > vmin:
         lo, hi = float(vmin), float(vmax)
-    elif mode == "none":
+    elif mode in {"none", "minmax", "gamma", "manual"}:
         lo, hi = float(np.nanmin(band)), float(np.nanmax(band))
-    elif mode == "minmax":
-        lo, hi = float(np.nanmin(band)), float(np.nanmax(band))
+    elif mode == "percentile":
+        lo, hi = np.nanpercentile(band, [2, 98])
     else:
         lo, hi = np.nanpercentile(band, [2, 98])
     if hi <= lo:
         return np.zeros(band.shape, dtype=np.uint8)
     out = np.clip((band - lo) / (hi - lo), 0, 1)
-    gamma = max(float(gamma), 0.05)
-    out = np.power(out, 1.0 / gamma)
+    if mode in {"gamma", "manual"}:
+        gamma = max(float(gamma), 0.05)
+        out = np.power(out, 1.0 / gamma)
     return (out * 255).astype(np.uint8)
 
 

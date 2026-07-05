@@ -124,7 +124,7 @@ def rasterize_polygons(polygons, shape):
         shapes.append((poly.geometry, int(poly.class_id)))
     if not shapes:
         raise ValueError("No polygons to rasterize.")
-    return features.rasterize(
+    label = features.rasterize(
         shapes,
         out_shape=shape,
         transform=Affine.identity(),
@@ -132,6 +132,46 @@ def rasterize_polygons(polygons, shape):
         dtype="uint8",
         all_touched=False,
     )
+    return fill_zero_pixels(label)
+
+
+def fill_zero_pixels(label, max_iterations=16):
+    label = label.astype(np.uint8, copy=True)
+    zero_mask = label == 0
+    if not np.any(zero_mask):
+        return label
+
+    for _ in range(max_iterations):
+        if not np.any(label == 0):
+            return label
+        filled = label.copy()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                shifted = np.zeros_like(label)
+                y_src = slice(max(0, -dy), label.shape[0] - max(0, dy))
+                x_src = slice(max(0, -dx), label.shape[1] - max(0, dx))
+                y_dst = slice(max(0, dy), label.shape[0] - max(0, -dy))
+                x_dst = slice(max(0, dx), label.shape[1] - max(0, -dx))
+                shifted[y_dst, x_dst] = label[y_src, x_src]
+                take = (filled == 0) & (shifted != 0)
+                filled[take] = shifted[take]
+        if np.array_equal(filled, label):
+            break
+        label = filled
+
+    if np.any(label == 0):
+        try:
+            from scipy import ndimage
+
+            nonzero = label != 0
+            if np.any(nonzero):
+                _, indices = ndimage.distance_transform_edt(~nonzero, return_indices=True)
+                label[label == 0] = label[tuple(indices[:, label == 0])]
+        except Exception:
+            pass
+    return label
 
 
 def export_vector(polygons, path, class_names=None, crs=None):

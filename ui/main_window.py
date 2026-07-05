@@ -1444,7 +1444,7 @@ class MainWindow(QMainWindow):
             return False
         try:
             self._repair_polygon_coverage(priority_id=self.selected_polygon.polygon_id if self.selected_polygon else None, min_area=0.5)
-            self.polygons = prepare_polygons_for_export(self.polygons, label=None, min_area=2.0)
+            self.polygons = prepare_polygons_for_export(self.polygons, label=self.label, min_area=2.0)
             self._sync_next_polygon_id()
         except Exception as exc:
             self._error(str(exc))

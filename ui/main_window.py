@@ -531,11 +531,16 @@ class MainWindow(QMainWindow):
         if new_count > max(old_count + 2, int(old_count * 1.1)):
             raise ValueError(self.tr_text("edit_too_many_vertices"))
 
+        local_area = unary_union([old_geometry, parts[0]]).buffer(2.0)
         target.geometry = parts[0]
         target.class_id = original_class
-        updated = [target]
+        updated = []
         for poly in self.polygons:
             if poly.polygon_id == original_id:
+                updated.append(target)
+                continue
+            if not poly.geometry.intersects(local_area):
+                updated.append(poly)
                 continue
             geom = poly.geometry
             if geom.intersects(target.geometry):
@@ -560,7 +565,6 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = target
         self.selected_vertex_index = None
-        local_area = unary_union([old_geometry, target.geometry]).buffer(2.0)
         self._repair_polygon_coverage(priority_id=original_id, min_area=0.5, repair_area=local_area)
         target = next((p for p in self.polygons if p.polygon_id == original_id), None)
         if target is None:
@@ -642,7 +646,7 @@ class MainWindow(QMainWindow):
             raise ValueError("Polygon coverage became empty.")
         gaps = repair_extent.difference(union)
         for gap in self._split_geometry_parts(gaps, min_area=min_area):
-            receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=None)
+            receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=priority_id)
             if receiver is None:
                 continue
             receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, gap]))
@@ -651,8 +655,12 @@ class MainWindow(QMainWindow):
     def add_polygon_to_store(self, points, class_id):
         new_geometry = self._clean_edit_geometry(Polygon(points))
         new_id = self._new_polygon_id()
+        local_area = new_geometry.buffer(2.0)
         updated = []
         for poly in self.polygons:
+            if not poly.geometry.intersects(local_area):
+                updated.append(poly)
+                continue
             if poly.geometry.is_empty or not poly.geometry.intersects(new_geometry):
                 updated.append(poly)
                 continue
@@ -668,7 +676,7 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = new_poly
         self.selected_vertex_index = None
-        self._repair_polygon_coverage(priority_id=new_id, min_area=0.5, repair_area=new_geometry.buffer(2.0))
+        self._repair_polygon_coverage(priority_id=new_id, min_area=0.5, repair_area=local_area)
         self.selected_polygon = next((p for p in self.polygons if p.polygon_id == new_id), None)
         self.validate_polygon_store(require_graphics=False)
         return self.selected_polygon

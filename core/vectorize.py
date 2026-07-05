@@ -40,6 +40,36 @@ def vectorize_label(label, transform=None, simplify_tolerance=0.75, max_vertices
     return polygons
 
 
+def filter_small_label_regions(label, min_pixels=4):
+    if min_pixels <= 1:
+        return label
+    try:
+        from scipy import ndimage
+    except Exception:
+        return label
+
+    result = label.copy()
+    structure = np.ones((3, 3), dtype=bool)
+    for class_id in np.unique(result):
+        mask = result == class_id
+        components, count = ndimage.label(mask, structure=structure)
+        if count == 0:
+            continue
+        sizes = np.bincount(components.ravel())
+        small_ids = np.flatnonzero((sizes > 0) & (sizes < min_pixels))
+        small_ids = small_ids[small_ids != 0]
+        for component_id in small_ids:
+            component = components == component_id
+            border = ndimage.binary_dilation(component, structure=structure) & ~component
+            neighbor_values = result[border]
+            neighbor_values = neighbor_values[neighbor_values != class_id]
+            if neighbor_values.size == 0:
+                continue
+            values, counts = np.unique(neighbor_values, return_counts=True)
+            result[component] = values[int(np.argmax(counts))]
+    return result
+
+
 def class_summary(label, polygons=None):
     unique, counts = np.unique(label, return_counts=True)
     poly_counts = {int(v): 0 for v in unique}

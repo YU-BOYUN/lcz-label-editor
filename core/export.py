@@ -114,6 +114,7 @@ def rasterize_polygons(polygons, shape):
         raise RuntimeError("Raster export requires rasterio.") from exc
 
     shapes = []
+    has_zero_class = False
     for poly in polygons:
         if poly.class_id is None:
             raise ValueError(f"Polygon {poly.polygon_id} has no class_id.")
@@ -121,7 +122,9 @@ def rasterize_polygons(polygons, shape):
             raise ValueError(f"Polygon {poly.polygon_id} has invalid class_id {poly.class_id}.")
         if poly.geometry is None or poly.geometry.is_empty:
             continue
-        shapes.append((poly.geometry, int(poly.class_id)))
+        class_id = int(poly.class_id)
+        has_zero_class = has_zero_class or class_id == 0
+        shapes.append((poly.geometry, class_id))
     if not shapes:
         raise ValueError("No polygons to rasterize.")
     label = features.rasterize(
@@ -132,7 +135,7 @@ def rasterize_polygons(polygons, shape):
         dtype="uint8",
         all_touched=False,
     )
-    return fill_zero_pixels(label)
+    return label if has_zero_class else fill_zero_pixels(label)
 
 
 def fill_zero_pixels(label, max_iterations=16):

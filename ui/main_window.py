@@ -35,7 +35,7 @@ from core.export import export_png, export_tiff, export_vector, prepare_polygons
 from core.online_basemap import PROVIDERS as BASEMAP_PROVIDERS, OnlineBasemapError, render_online_basemap
 from core.raster_io import RasterError, read_auxiliary_raster, read_base_image, read_label
 from core.renderer import label_to_rgba, render_aux_rgb, render_aux_single, stretch_rgb
-from core.vectorize import LabelPolygon, label_extent_polygon, vectorize_label, vertex_count
+from core.vectorize import LabelPolygon, filter_small_label_regions, label_extent_polygon, vectorize_label, vertex_count
 from data.color_table import color_for_class
 from ui.canvas import MapCanvas
 from ui.class_panel import ClassPanel
@@ -704,7 +704,6 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = new_poly
         self.selected_vertex_index = None
-        self._repair_polygon_coverage(priority_id=new_id, min_area=0.5, repair_area=local_area)
         self.selected_polygon = next((p for p in self.polygons if p.polygon_id == new_id), None)
         self.validate_polygon_store(require_graphics=False)
         return self.selected_polygon
@@ -796,7 +795,7 @@ class MainWindow(QMainWindow):
             return
         try:
             data = read_label(path, expected_shape=self.base.array.shape[:2])
-            self.label = data.array.copy()
+            self.label = filter_small_label_regions(data.array.copy(), min_pixels=4)
             self.label_path = path
             self.label_profile = data.profile
             self.polygons = vectorize_label(

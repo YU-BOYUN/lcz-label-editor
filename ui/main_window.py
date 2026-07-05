@@ -508,6 +508,14 @@ class MainWindow(QMainWindow):
             max_vertices=self.max_vertices,
             eps=0.25,
         )
+        parts = polygonal_parts(cleaned, min_area=0.1)
+        if parts:
+            cleaned = unary_union(parts)
+        if not cleaned.is_valid:
+            cleaned = cleaned.buffer(0)
+            parts = polygonal_parts(cleaned, min_area=0.1)
+            if parts:
+                cleaned = unary_union(parts)
         if cleaned.is_empty or not cleaned.is_valid or cleaned.area <= 0:
             raise ValueError("Edited polygon geometry is invalid.")
         return cleaned
@@ -616,15 +624,38 @@ class MainWindow(QMainWindow):
         return min(candidates, key=lambda p: geometry.distance(p.geometry)) if candidates else None
 
     def _assign_area_to_neighbor_pixels(self, geometry, polygons, allowed_ids, exclude_id=None):
+        allowed_ids = set(int(v) for v in allowed_ids) if allowed_ids is not None else set()
         allowed = [
             p for p in polygons
-            if int(p.polygon_id) in set(int(v) for v in allowed_ids)
+            if (not allowed_ids or int(p.polygon_id) in allowed_ids)
             and (exclude_id is None or p.polygon_id != exclude_id)
             and p.geometry is not None
             and not p.geometry.is_empty
         ]
         if not allowed:
-            raise ValueError("Local topology repair could not find an original neighbor for the released area.")
+            near_area = geometry.buffer(2.0)
+            allowed = [
+                p for p in polygons
+                if (exclude_id is None or p.polygon_id != exclude_id)
+                and p.geometry is not None
+                and not p.geometry.is_empty
+                and p.geometry.intersects(near_area)
+            ]
+        if not allowed:
+            allowed = [
+                p for p in polygons
+                if (exclude_id is None or p.polygon_id != exclude_id)
+                and p.geometry is not None
+                and not p.geometry.is_empty
+            ]
+        if not allowed:
+            allowed = [
+                p for p in polygons
+                if p.geometry is not None
+                and not p.geometry.is_empty
+            ]
+        if not allowed:
+            return False
         minx, miny, maxx, maxy = geometry.bounds
         x0 = max(0, int(np.floor(minx)))
         y0 = max(0, int(np.floor(miny)))
@@ -648,10 +679,20 @@ class MainWindow(QMainWindow):
             assigned_area += patch.area
             poly.geometry = self._clean_edit_geometry(unary_union([poly.geometry, patch]))
         if assigned_area <= 0:
-            receiver = self._best_receiver_for_part(geometry, polygons, exclude_id=exclude_id, allowed_ids=allowed_ids)
+            receiver = self._best_receiver_for_part(
+                geometry,
+                polygons,
+                exclude_id=exclude_id,
+                allowed_ids=allowed_ids if allowed_ids else None,
+            )
             if receiver is None:
-                raise ValueError("Local topology repair could not assign released area.")
+                receiver = self._best_receiver_for_part(geometry, polygons, exclude_id=exclude_id)
+            if receiver is None:
+                receiver = self._best_receiver_for_part(geometry, polygons)
+            if receiver is None:
+                return False
             receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, geometry]))
+        return True
 
     def _repair_polygon_coverage(self, priority_id=None, min_area=0.5, repair_area=None, gap_receiver_ids=None):
         if self.label is None or not self.polygons:
@@ -707,12 +748,22 @@ class MainWindow(QMainWindow):
         gaps = repair_extent.difference(union)
         for gap in self._split_geometry_parts(gaps, min_area=min_area):
             if gap_receiver_ids is not None:
-                self._assign_area_to_neighbor_pixels(gap, self.polygons, gap_receiver_ids, exclude_id=priority_id)
+                assigned = self._assign_area_to_neighbor_pixels(
+                    gap, self.polygons, gap_receiver_ids, exclude_id=priority_id
+                )
+                if assigned:
+                    continue
+                receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=priority_id)
             else:
                 receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=priority_id)
-                if receiver is None:
-                    raise ValueError("Local topology repair could not assign a gap to an original neighbor.")
+            if receiver is None:
+                receiver = self._best_receiver_for_part(gap, self.polygons)
+            if receiver is None:
+                continue
+            try:
                 receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, gap]))
+            except ValueError:
+                continue
         self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
 
     def add_polygon_to_store(self, points, class_id):

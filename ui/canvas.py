@@ -46,7 +46,7 @@ class MapCanvas(QGraphicsView):
 
         red = QColor(230, 35, 35)
         self.selected_item = QGraphicsPathItem()
-        self.selected_item.setPen(QPen(red, 1.25, Qt.DashLine))
+        self.selected_item.setPen(QPen(red, 0.8, Qt.DashLine))
         self.selected_item.setBrush(QBrush(Qt.NoBrush))
         self.scene.addItem(self.selected_item)
 

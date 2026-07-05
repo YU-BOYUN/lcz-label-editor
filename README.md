@@ -2,7 +2,7 @@
 
 If you use this software, please cite:
 
-Yu, Boyun (2026). LCZ Label Editor (v0.2.0). GitHub. https://github.com/YU-BOYUN/lcz-label-editor
+Yu, Boyun (2026). LCZ Label Editor (v0.3.0). GitHub. https://github.com/YU-BOYUN/lcz-label-editor
 
 
 <p align="center">
@@ -11,7 +11,7 @@ Yu, Boyun (2026). LCZ Label Editor (v0.2.0). GitHub. https://github.com/YU-BOYUN
 
 # LCZ Label Editor
 
-**Version:** 0.2.0
+**Version:** 0.3.0
 
 LCZ Label Editor is a lightweight desktop tool for visualizing, vectorizing, and editing raster-based Local Climate Zone (LCZ) label maps. It is designed for remote-sensing label correction workflows where users need to inspect class maps, draw new sample polygons, adjust polygon vertices or edges, change class IDs, and export clean single-band label files.
 
@@ -32,6 +32,10 @@ The editor uses an authoritative polygon store for editing. After a label is loa
 - Delete polygons by merging them into the neighbor with the longest shared boundary.
 - Undo / redo editing operations.
 - Runtime language switch: English / 中文.
+- Add georeferenced online satellite basemaps as display-only layers:
+  - Tianditu Satellite
+  - Mapbox Satellite
+  - Custom XYZ tile URL
 - Export as:
   - single-band TIFF
   - single-band PNG
@@ -92,18 +96,20 @@ python main.py
 - Label class IDs must be integers in `0-255`.
 - Image dimensions must not exceed `5000 x 5000`.
 - Projection handling is intentionally minimal; pixel coordinates are used when no CRS is available.
+- Online basemaps require a georeferenced base TIFF with a valid CRS. Most public satellite tile providers require an API token/key.
 
 ## Current Limitations
 
 - This is an early desktop prototype focused on LCZ raster label editing.
 - Topology preservation is conservative and polygon-store based; full GIS shared-edge editing is not yet implemented.
 - Very fragmented labels may still require stronger simplification or manual cleanup.
+- Online basemaps are display-only reference layers. They do not participate in polygon editing, topology checks, or export.
 
 ---
 
 # LCZ 标签编辑器
 
-**版本：** 0.2.0
+**版本：** 0.3.0
 
 LCZ Label Editor 是一个轻量级桌面工具，用于 LCZ 栅格标签图的可视化、矢量化和编辑。它适合遥感标签修正流程：检查分类图、圈画新样本 polygon、拖动节点或边、修改类别 ID，并最终导出干净的单波段 label 文件。
 
@@ -124,6 +130,10 @@ LCZ Label Editor 是一个轻量级桌面工具，用于 LCZ 栅格标签图的�
 - 删除 polygon 时自动合并到共享边界最长的邻居。
 - 支持撤回 / 重做。
 - 支持运行时语言切换：English / 中文。
+- 支持添加带地理参考的在线卫星底图作为只显示的参考图层：
+  - 天地图影像
+  - Mapbox Satellite
+  - 自定义 XYZ 瓦片 URL
 - 支持导出：
   - 单波段 TIFF
   - 单波段 PNG
@@ -184,9 +194,11 @@ python main.py
 - label 类别 ID 必须是 `0-255` 的整数。
 - 图像尺寸不能超过 `5000 x 5000`。
 - 暂不强制处理投影；没有 CRS 时使用像素坐标。
+- 在线底图需要主底图是带有效 CRS 的地理参考 TIFF。多数公开卫星瓦片服务需要 API token/key。
 
 ## 当前限制
 
 - 当前版本是早期桌面原型，重点服务 LCZ 栅格 label 编辑。
 - 拓扑保持采用较保守的 polygon-store 逻辑，还不是完整 GIS 共享边编辑模型。
 - 极碎标签图可能仍需要更强简化或手动清理。
+- 在线底图只是参考显示图层，不参与 polygon 编辑、拓扑检查或导出。

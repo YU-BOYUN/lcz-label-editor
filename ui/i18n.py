@@ -235,6 +235,47 @@ TRANSLATIONS["zh"].update(
 )
 
 
+TRANSLATIONS["en"].update(
+    {
+        "basemap": "Basemap",
+        "add_online_basemap": "Add Online Basemap",
+        "online_basemap_layer": "Online Basemap",
+        "basemap_provider": "Provider",
+        "basemap_zoom": "Zoom",
+        "basemap_token": "API token / key",
+        "basemap_custom_url": "Custom XYZ URL",
+        "basemap_failed_tiles": "Failed tiles",
+        "unknown_basemap_provider": "Unknown online basemap provider.",
+        "basemap_loaded": "Online basemap loaded: {name}",
+        "basemap_loaded_with_failed_tiles": "Online basemap loaded, but {count} tiles failed.",
+        "basemap_no_georef": "The base image has no valid georeference/CRS, so online basemap tiles cannot be aligned.",
+        "basemap_token_required": "This online basemap provider requires an API token/key.",
+        "basemap_too_large": "The requested basemap area is too large at this zoom level. Please use a lower zoom.",
+        "basemap_load_failed": "Online basemap tiles failed to load. Check network access, token/key, or provider availability.",
+    }
+)
+
+TRANSLATIONS["zh"].update(
+    {
+        "basemap": "\u5e95\u56fe",
+        "add_online_basemap": "\u6dfb\u52a0\u5728\u7ebf\u5e95\u56fe",
+        "online_basemap_layer": "\u5728\u7ebf\u5e95\u56fe",
+        "basemap_provider": "\u670d\u52a1\u6765\u6e90",
+        "basemap_zoom": "\u7f29\u653e\u7ea7\u522b",
+        "basemap_token": "API token / key",
+        "basemap_custom_url": "\u81ea\u5b9a\u4e49 XYZ URL",
+        "basemap_failed_tiles": "\u52a0\u8f7d\u5931\u8d25\u74e6\u7247",
+        "unknown_basemap_provider": "\u672a\u77e5\u7684\u5728\u7ebf\u5e95\u56fe\u670d\u52a1\u3002",
+        "basemap_loaded": "\u5728\u7ebf\u5e95\u56fe\u5df2\u52a0\u8f7d\uff1a{name}",
+        "basemap_loaded_with_failed_tiles": "\u5728\u7ebf\u5e95\u56fe\u5df2\u52a0\u8f7d\uff0c\u4f46\u6709 {count} \u4e2a\u74e6\u7247\u5931\u8d25\u3002",
+        "basemap_no_georef": "\u5f53\u524d\u5e95\u56fe\u6ca1\u6709\u6709\u6548\u5730\u7406\u53c2\u8003 / CRS\uff0c\u65e0\u6cd5\u81ea\u52a8\u5bf9\u9f50\u5728\u7ebf\u5e95\u56fe\u74e6\u7247\u3002",
+        "basemap_token_required": "\u8be5\u5728\u7ebf\u5e95\u56fe\u670d\u52a1\u9700\u8981 API token / key\u3002",
+        "basemap_too_large": "\u5f53\u524d\u7f29\u653e\u7ea7\u522b\u4e0b\u8bf7\u6c42\u7684\u5e95\u56fe\u8303\u56f4\u8fc7\u5927\uff0c\u8bf7\u964d\u4f4e\u7f29\u653e\u7ea7\u522b\u3002",
+        "basemap_load_failed": "\u5728\u7ebf\u5e95\u56fe\u74e6\u7247\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u3001token/key \u6216\u670d\u52a1\u662f\u5426\u53ef\u7528\u3002",
+    }
+)
+
+
 def translate(lang, key, **kwargs):
     text = TRANSLATIONS.get(lang, TRANSLATIONS["en"]).get(key, TRANSLATIONS["en"].get(key, key))
     return text.format(**kwargs) if kwargs else text

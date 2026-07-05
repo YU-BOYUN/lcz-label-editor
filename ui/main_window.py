@@ -31,13 +31,14 @@ from core.edit_tools import (
     find_polygon_at,
 )
 from core.export import export_png, export_tiff, export_vector, prepare_polygons_for_export, rasterize_polygons
+from core.online_basemap import PROVIDERS as BASEMAP_PROVIDERS, OnlineBasemapError, render_online_basemap
 from core.raster_io import RasterError, read_auxiliary_raster, read_base_image, read_label
 from core.renderer import label_to_rgba, render_aux_rgb, render_aux_single, stretch_rgb
 from core.vectorize import LabelPolygon, label_extent_polygon, vectorize_label, vertex_count
 from data.color_table import color_for_class
 from ui.canvas import MapCanvas
 from ui.class_panel import ClassPanel
-from ui.dialogs import AddClassDialog, ClassSelectDialog
+from ui.dialogs import AddClassDialog, ClassSelectDialog, OnlineBasemapDialog
 from ui.i18n import translate
 from ui.layer_panel import LayerPanel
 from ui.legend_panel import LegendPanel
@@ -68,6 +69,7 @@ class MainWindow(QMainWindow):
         self.selected_vertex_index = None
         self.auxiliary_layers = {}
         self.reference_layers = {}
+        self.online_basemap_layers = {}
         self.layer_counter = 1
         self.next_polygon_id = 1
 
@@ -173,6 +175,11 @@ class MainWindow(QMainWindow):
         self.export_png_menu_action.triggered.connect(self.export_as_png)
         self.export_vector_menu_action.triggered.connect(self.export_as_vector)
 
+        self.basemap_menu = self.menuBar().addMenu("")
+        self.add_online_basemap_action = QAction(self)
+        self.basemap_menu.addAction(self.add_online_basemap_action)
+        self.add_online_basemap_action.triggered.connect(self.add_online_basemap)
+
         self.language_menu = self.menuBar().addMenu("")
         self.english_action = QAction(self)
         self.chinese_action = QAction(self)
@@ -262,12 +269,14 @@ class MainWindow(QMainWindow):
     def apply_language(self):
         self.setWindowTitle(self.tr_text("app_title", version=__version__))
         self.file_menu.setTitle(self.tr_text("file"))
+        self.basemap_menu.setTitle(self.tr_text("basemap"))
         self.language_menu.setTitle(self.tr_text("language"))
         self.help_menu.setTitle(self.tr_text("help"))
         self.open_base_action.setText(self.tr_text("open_base"))
         self.open_label_action.setText(self.tr_text("open_label"))
         self.add_aux_action.setText(self.tr_text("add_aux_raster"))
         self.add_ref_action.setText(self.tr_text("add_ref_label"))
+        self.add_online_basemap_action.setText(self.tr_text("add_online_basemap"))
         self.export_tiff_menu_action.setText(self.tr_text("export_tiff"))
         self.export_png_menu_action.setText(self.tr_text("export_png"))
         self.export_vector_menu_action.setText(self.tr_text("export_vector"))
@@ -360,6 +369,22 @@ class MainWindow(QMainWindow):
                         "title": f"{self.tr_text('auxiliary_raster_layer')}: {aux['name']}",
                         "lines": lines,
                         "colorbar": colorbar,
+                    }
+                )
+            elif layer_id in self.online_basemap_layers:
+                basemap = self.online_basemap_layers[layer_id]
+                s = basemap["settings"]
+                provider = BASEMAP_PROVIDERS.get(s["provider_key"])
+                provider_name = provider.name if provider else s["provider_key"]
+                legend.append(
+                    {
+                        "layer_id": layer_id,
+                        "title": f"{self.tr_text('online_basemap_layer')}: {basemap['name']}",
+                        "lines": [
+                            f"{self.tr_text('basemap_provider')}: {provider_name}",
+                            f"{self.tr_text('basemap_zoom')}: {s['zoom']}",
+                            f"{self.tr_text('opacity')}: {s['opacity']:.2f}",
+                        ],
                     }
                 )
         self.legend_panel.set_legend(legend, selected_layer_id=self.current_layer_id)
@@ -731,6 +756,56 @@ class MainWindow(QMainWindow):
         if settings["unknown"]:
             self.statusBar().showMessage(self.tr_text("ref_unknown_classes", classes=", ".join(map(str, settings["unknown"]))))
 
+    def add_online_basemap(self):
+        if self.base is None:
+            self._error(self.tr_text("please_open_base"))
+            return
+        dialog = OnlineBasemapDialog(BASEMAP_PROVIDERS, parent=self, lang=self.lang)
+        if dialog.exec_() != dialog.Accepted:
+            return
+        values = dialog.values()
+        provider_key = values["provider_key"]
+        provider = BASEMAP_PROVIDERS.get(provider_key)
+        if provider is None:
+            self._error(self.tr_text("unknown_basemap_provider"))
+            return
+        url_template = values["url_template"] if provider_key == "custom_xyz" else None
+        try:
+            rgb, failed = render_online_basemap(
+                self.base,
+                provider_key,
+                zoom=values["zoom"],
+                token=values["token"],
+                url_template=url_template,
+            )
+        except OnlineBasemapError as exc:
+            self._error(self._translate_basemap_error(str(exc)))
+            return
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        layer_id = f"online_{self.layer_counter}"
+        self.layer_counter += 1
+        name = provider.name
+        settings = {
+            "provider_key": provider_key,
+            "zoom": values["zoom"],
+            "token": values["token"],
+            "url_template": url_template,
+            "opacity": 1.0,
+            "failed_tiles": failed,
+        }
+        self.online_basemap_layers[layer_id] = {"array": rgb, "settings": settings, "name": name}
+        self.canvas.set_extra_layer(layer_id, rgb, opacity=settings["opacity"])
+        self.layer_panel.add_layer(layer_id, f"[Basemap] {name}", opacity=settings["opacity"])
+        self.canvas.set_layer_order(self.layer_panel.layer_order())
+        self.current_layer_id = layer_id
+        self.refresh_legend()
+        if failed:
+            self.statusBar().showMessage(self.tr_text("basemap_loaded_with_failed_tiles", count=failed))
+        else:
+            self.statusBar().showMessage(self.tr_text("basemap_loaded", name=name))
+
     def render_auxiliary_layer(self, layer_id):
         layer = self.auxiliary_layers[layer_id]
         data = layer["data"].array
@@ -757,6 +832,7 @@ class MainWindow(QMainWindow):
             return
         self.auxiliary_layers.pop(layer_id, None)
         self.reference_layers.pop(layer_id, None)
+        self.online_basemap_layers.pop(layer_id, None)
         self.canvas.remove_extra_layer(layer_id)
         self.layer_panel.remove_layer(layer_id)
         if self.current_layer_id == layer_id:
@@ -768,6 +844,8 @@ class MainWindow(QMainWindow):
             self.auxiliary_layers[layer_id]["settings"]["opacity"] = float(opacity)
         if layer_id in self.reference_layers:
             self.reference_layers[layer_id]["settings"]["opacity"] = float(opacity)
+        if layer_id in self.online_basemap_layers:
+            self.online_basemap_layers[layer_id]["settings"]["opacity"] = float(opacity)
         self.canvas.set_layer_opacity(layer_id, opacity)
         self.refresh_legend()
 
@@ -785,6 +863,8 @@ class MainWindow(QMainWindow):
             self._build_aux_symbology(layer_id)
         elif layer_id in self.reference_layers:
             self._build_reference_symbology(layer_id)
+        elif layer_id in self.online_basemap_layers:
+            self._build_online_basemap_symbology(layer_id)
         self.refresh_legend()
 
     def _add_form_row(self, form, label_key, widget):
@@ -862,6 +942,48 @@ class MainWindow(QMainWindow):
             self.refresh_legend()
 
         apply_button.clicked.connect(apply)
+
+    def _build_online_basemap_symbology(self, layer_id):
+        layer = self.online_basemap_layers[layer_id]
+        settings = layer["settings"]
+        provider = BASEMAP_PROVIDERS.get(settings["provider_key"])
+        form_widget = QWidget()
+        form = QFormLayout(form_widget)
+        provider_label = QLabel(provider.name if provider else settings["provider_key"])
+        zoom_label = QLabel(str(settings["zoom"]))
+        failed_label = QLabel(str(settings.get("failed_tiles", 0)))
+        opacity = QDoubleSpinBox()
+        opacity.setRange(0.0, 1.0)
+        opacity.setSingleStep(0.05)
+        opacity.setValue(settings["opacity"])
+        apply_button = QPushButton(self.tr_text("apply"))
+        self._add_form_row(form, "basemap_provider", provider_label)
+        self._add_form_row(form, "basemap_zoom", zoom_label)
+        self._add_form_row(form, "basemap_failed_tiles", failed_label)
+        self._add_form_row(form, "opacity", opacity)
+        form.addRow(apply_button)
+        self.symbology_layout.addWidget(form_widget)
+
+        def apply():
+            settings["opacity"] = opacity.value()
+            self.canvas.set_layer_opacity(layer_id, settings["opacity"])
+            self.layer_panel.layers[layer_id]["opacity"] = settings["opacity"]
+            self.layer_panel._rebuild_list(selected_layer_id=layer_id)
+            self.refresh_legend()
+
+        apply_button.clicked.connect(apply)
+
+    def _translate_basemap_error(self, message):
+        lowered = message.lower()
+        if "no georeference" in lowered or "no crs" in lowered:
+            return self.tr_text("basemap_no_georef")
+        if "requires an api token" in lowered:
+            return self.tr_text("basemap_token_required")
+        if "too large" in lowered:
+            return self.tr_text("basemap_too_large")
+        if "failed to load" in lowered:
+            return self.tr_text("basemap_load_failed")
+        return message
 
     def refresh_label_views(self, refresh_polygons=False):
         if self.label is None:

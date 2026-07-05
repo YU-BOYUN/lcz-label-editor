@@ -210,8 +210,11 @@ class MapCanvas(QGraphicsView):
         self.selected_geometry = geometry
         self.selected_coords = []
         self.selected_vertex = None
-        if geometry is not None and not geometry.is_empty and geometry.geom_type == "Polygon":
-            self.selected_coords = [(float(x), float(y)) for x, y in list(geometry.exterior.coords)[:-1]]
+        if geometry is not None and not geometry.is_empty:
+            parts = polygonal_parts(geometry)
+            if parts:
+                editable_part = max(parts, key=lambda part: part.area)
+                self.selected_coords = [(float(x), float(y)) for x, y in list(editable_part.exterior.coords)[:-1]]
         self._refresh_selected_path()
         self._refresh_vertex_markers()
 

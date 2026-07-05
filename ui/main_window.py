@@ -1169,7 +1169,7 @@ class MainWindow(QMainWindow):
                     "selected_polygon",
                     polygon_id=polygon.polygon_id,
                     class_id=polygon.class_id,
-                    vertices=max(0, len(polygon.geometry.exterior.coords) - 1),
+                    vertices=vertex_count(polygon.geometry),
                 )
             )
 

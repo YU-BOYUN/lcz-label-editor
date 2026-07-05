@@ -566,6 +566,11 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = target
         self.selected_vertex_index = None
+        self._repair_polygon_coverage(priority_id=original_id, min_area=0.5)
+        target = next((p for p in self.polygons if p.polygon_id == original_id), None)
+        if target is None:
+            raise ValueError(f"Edited polygon id {original_id} disappeared during topology repair.")
+        self.selected_polygon = target
         self.refresh_polygon_item(original_id)
         self.validate_polygon_store(require_graphics=False)
         return target
@@ -589,6 +594,59 @@ class MainWindow(QMainWindow):
         candidates = [p for p in polygons if p.polygon_id != exclude_id and p.geometry is not None and not p.geometry.is_empty]
         return min(candidates, key=lambda p: geometry.distance(p.geometry)) if candidates else None
 
+    def _repair_polygon_coverage(self, priority_id=None, min_area=0.5):
+        if self.label is None or not self.polygons:
+            return
+        extent = label_extent_polygon(self.label.shape[1], self.label.shape[0])
+        selected_id = self.selected_polygon.polygon_id if self.selected_polygon else priority_id
+        clipped = []
+        for poly in self.polygons:
+            if poly.class_id is None:
+                raise ValueError(f"Polygon {poly.polygon_id} has no class_id.")
+            geom = poly.geometry.intersection(extent)
+            for index, part in enumerate(self._split_geometry_parts(geom, min_area=min_area)):
+                cleaned = self._clean_edit_geometry(part)
+                if index == 0:
+                    poly.geometry = cleaned
+                    clipped.append(poly)
+                else:
+                    clipped.append(LabelPolygon(self._new_polygon_id(), int(poly.class_id), cleaned))
+
+        ordered = []
+        if priority_id is not None:
+            ordered.extend([p for p in clipped if p.polygon_id == priority_id])
+        ordered.extend([p for p in clipped if priority_id is None or p.polygon_id != priority_id])
+
+        non_overlapping = []
+        covered = None
+        for poly in ordered:
+            geom = poly.geometry
+            if covered is not None and not covered.is_empty and geom.intersects(covered):
+                geom = geom.difference(covered)
+            parts = self._split_geometry_parts(geom, min_area=min_area)
+            for index, part in enumerate(parts):
+                cleaned = self._clean_edit_geometry(part)
+                if index == 0:
+                    poly.geometry = cleaned
+                    non_overlapping.append(poly)
+                else:
+                    non_overlapping.append(LabelPolygon(self._new_polygon_id(), int(poly.class_id), cleaned))
+            valid_geoms = [p.geometry for p in non_overlapping if p.geometry is not None and not p.geometry.is_empty]
+            covered = unary_union(valid_geoms) if valid_geoms else None
+
+        self.polygons = non_overlapping
+        geoms = [p.geometry for p in self.polygons if p.geometry is not None and not p.geometry.is_empty]
+        union = unary_union(geoms) if geoms else None
+        if union is None or union.is_empty:
+            raise ValueError("Polygon coverage became empty.")
+        gaps = extent.difference(union)
+        for gap in self._split_geometry_parts(gaps, min_area=min_area):
+            receiver = self._best_receiver_for_part(gap, self.polygons, exclude_id=None)
+            if receiver is None:
+                continue
+            receiver.geometry = self._clean_edit_geometry(unary_union([receiver.geometry, gap]))
+        self.selected_polygon = next((p for p in self.polygons if p.polygon_id == selected_id), None)
+
     def add_polygon_to_store(self, points, class_id):
         new_geometry = self._clean_edit_geometry(Polygon(points))
         new_id = self._new_polygon_id()
@@ -609,8 +667,10 @@ class MainWindow(QMainWindow):
         self.polygons = updated
         self.selected_polygon = new_poly
         self.selected_vertex_index = None
+        self._repair_polygon_coverage(priority_id=new_id, min_area=0.5)
+        self.selected_polygon = next((p for p in self.polygons if p.polygon_id == new_id), None)
         self.validate_polygon_store(require_graphics=False)
-        return new_poly
+        return self.selected_polygon
 
     def refresh_polygon_item(self, polygon_id):
         polygon = next((p for p in self.polygons if p.polygon_id == polygon_id), None)
@@ -1273,6 +1333,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("This polygon has no mergeable neighbor.")
             neighbor.geometry = self._clean_edit_geometry(unary_union([neighbor.geometry, target.geometry]))
             self.polygons = [p for p in self.polygons if p.polygon_id != target.polygon_id]
+            self._repair_polygon_coverage(priority_id=neighbor.polygon_id, min_area=0.5)
         except Exception as exc:
             self.undo()
             self._error(str(exc))
@@ -1345,6 +1406,7 @@ class MainWindow(QMainWindow):
             self._error(self.tr_text("no_editable_label"))
             return False
         try:
+            self._repair_polygon_coverage(priority_id=self.selected_polygon.polygon_id if self.selected_polygon else None, min_area=0.5)
             self.polygons = prepare_polygons_for_export(self.polygons, label=None, min_area=2.0)
             self._sync_next_polygon_id()
         except Exception as exc:

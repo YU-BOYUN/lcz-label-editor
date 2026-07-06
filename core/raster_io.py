@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-MAX_SIZE = 5000
+MAX_SIZE = 10000
 
 
 class RasterError(ValueError):
